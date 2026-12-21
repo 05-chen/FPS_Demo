@@ -1,5 +1,6 @@
 {
   "dependencies": {
+    "com.coplaydev.unity-mcp": "file:D:/Cpp文件/UnityResource/unity-mcp-main/MCPForUnity",
     "com.unity.collab-proxy": "2.12.4",
     "com.unity.feature.development": "1.0.1",
     "com.unity.netcode.gameobjects": "1.11.0",
