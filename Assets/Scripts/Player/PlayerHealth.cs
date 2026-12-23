@@ -4,6 +4,7 @@ using System;
 using System.Collections;
 using Core;
 using Enemy;
+using World;
 
 public enum PlayerLifeState
 {
@@ -57,6 +58,8 @@ public class PlayerHealth : NetworkBehaviour
     PlayerController _playerController;
     Player.PlayerStatusController _statusController;
     Coroutine _bleedRoutine;
+    public readonly NetworkVariable<uint> ParticipatingRound = new NetworkVariable<uint>(
+        0, NetworkVariableReadPermission.Owner, NetworkVariableWritePermission.Server);
     Coroutine _respawnRoutine;
 
     void Awake()
@@ -67,6 +70,7 @@ public class PlayerHealth : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
+        if (IsServer) MatchGameManager.RoundPhaseChanged += HandlePhaseChanged;
         currentHealth.OnValueChanged += HandleHealthChanged;
         _lifeState.OnValueChanged += HandleLifeStateChanged;
         _networkInjury.OnValueChanged += HandleNetworkInjuryChanged;
@@ -86,6 +90,7 @@ public class PlayerHealth : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
+        MatchGameManager.RoundPhaseChanged -= HandlePhaseChanged;
         currentHealth.OnValueChanged -= HandleHealthChanged;
         _lifeState.OnValueChanged -= HandleLifeStateChanged;
         _networkInjury.OnValueChanged -= HandleNetworkInjuryChanged;
@@ -449,15 +454,15 @@ public class PlayerHealth : NetworkBehaviour
             return;
         }
 
-        Revive();
-        AutoRespawnAtFaction();
+        if (IsDead) AutoRespawnAtFaction(ParticipatingRound.Value, IsSpawned);
+        else if (!MatchGameManager.IsPostMatchBlocked) Revive();
     }
 
     [ServerRpc]
     void DebugForceReviveServerRpc()
     {
-        Revive();
-        AutoRespawnAtFaction();
+        if (IsDead) AutoRespawnAtFaction(ParticipatingRound.Value, IsSpawned);
+        else if (!MatchGameManager.IsPostMatchBlocked) Revive();
     }
 
     void EnterDownedState()
@@ -505,11 +510,20 @@ public class PlayerHealth : NetworkBehaviour
 
         if (HasDamageAuthority)
         {
-            _respawnRoutine = StartCoroutine(WaitThenAutoRespawn());
+            if (!MatchGameManager.IsPostMatchBlocked)
+                _respawnRoutine = StartCoroutine(WaitThenAutoRespawn(ParticipatingRound.Value, IsSpawned));
         }
     }
 
-    IEnumerator WaitThenAutoRespawn()
+    /// <summary>离开对战阶段时立即终止旧局的死亡与流血计时。</summary>
+    void HandlePhaseChanged(MatchRoundPhase previous, MatchRoundPhase current)
+    {
+        if (current == MatchRoundPhase.Playing) return;
+        StopBleedOut();
+        StopRespawn();
+    }
+
+    IEnumerator WaitThenAutoRespawn(uint deathRound, bool networked)
     {
         yield return new WaitForSecondsRealtime(deadRespawnDelay);
         _respawnRoutine = null;
@@ -518,24 +532,41 @@ public class PlayerHealth : NetworkBehaviour
             yield break;
         }
 
-        AutoRespawnAtFaction();
+        AutoRespawnAtFaction(deathRound, networked);
     }
 
-    void AutoRespawnAtFaction()
+    void AutoRespawnAtFaction(uint deathRound, bool networked)
     {
         TeamId team = GetSavedSpawnTeam();
-        // 先在服务端复活状态；黑屏必须等 NotifyPlayerSpawnedClientRpc 才关。
-        Revive();
+        Managers.SpawnManager spawnManager = Managers.SpawnManager.Instance;
 
-        if (Managers.SpawnManager.Instance != null && Managers.SpawnManager.Instance.IsSpawned)
+        var network = NetworkManager.Singleton;
+        if (networked || (network != null && network.IsListening))
         {
-            ulong clientId = IsSpawned ? OwnerClientId : NetworkManager.Singleton.LocalClientId;
-            if (Managers.SpawnManager.Instance.SpawnForClient(team, clientId))
+            if (!IsServer || !IsSpawned || spawnManager == null || !spawnManager.IsSpawned
+                || network == null || !network.IsListening
+                || !network.ConnectedClients.TryGetValue(OwnerClientId, out var client)
+                || client.PlayerObject != NetworkObject
+                || !RespawnRules.CanRespawn(MatchGameManager.CurrentPhase, deathRound,
+                    MatchGameManager.CurrentRoundId, IsDead, SteamLobbySession.IsParticipant(OwnerClientId),
+                    SteamLobbySession.Instance != null && SteamLobbySession.Instance.IsOfflineSession))
+            {
+                GameLog.Warn("Respawn", "网络复活前置条件未满足，保持死亡状态。");
+                return;
+            }
+
+            ulong clientId = OwnerClientId;
+            if (spawnManager.SpawnForClient(team, clientId))
             {
                 return;
             }
+
+            GameLog.Warn("Respawn", "网络出生被拒绝，保持死亡状态，不执行离线传送。");
+            return;
         }
 
+        // 离线练习没有服务端 SpawnManager，保留原有回血和本地备用传送行为。
+        Revive();
         NotifyOwnerTeleportFallback();
     }
 

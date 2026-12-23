@@ -17,6 +17,7 @@ namespace Networking.Session
         readonly ISessionHost _host;
         readonly PlayerSessionRoster _roster = new PlayerSessionRoster();
         readonly HashSet<ulong> _pendingJoinClientIds = new HashSet<ulong>();
+        readonly HashSet<ulong> _factionPromptedClientIds = new HashSet<ulong>();
 
         Func<bool> _isMatchLoadStarted;
         Func<bool> _isGameplayStarted;
@@ -46,6 +47,7 @@ namespace Networking.Session
         {
             _roster.Clear();
             _pendingJoinClientIds.Clear();
+            _factionPromptedClientIds.Clear();
         }
 
         public bool AllowsSpawn(ulong clientId)
@@ -67,11 +69,32 @@ namespace Networking.Session
 
         public void MarkConnected(ulong clientId) => _roster.MarkConnected(clientId);
 
-        public void MarkFactionChosen(ulong clientId, TeamId team) => _roster.MarkFactionChosen(clientId, team);
+        /// <summary>提交后允许失败重试，但不再处理旧的入场排队项。</summary>
+        public void MarkFactionChosen(ulong clientId, TeamId team)
+        {
+            _pendingJoinClientIds.Remove(clientId);
+            _factionPromptedClientIds.Remove(clientId);
+            _roster.MarkFactionChosen(clientId, team);
+        }
 
         public void MarkInMatch(ulong clientId, TeamId team) => _roster.MarkInMatch(clientId, team);
 
-        public void ResetConnectedPlayersForNextRound() => _roster.ResetConnectedPlayersForNextRound();
+        /// <summary>新场景中的 UI 需要重新接收提示。</summary>
+        public void BeginScenePrompts() => _factionPromptedClientIds.Clear();
+
+        /// <summary>NGO 断线回调可能在下一帧才到达，先移除超时者资格。</summary>
+        public void ExcludeTimedOutClient(ulong clientId)
+        {
+            _pendingJoinClientIds.Remove(clientId);
+            _roster.Remove(clientId);
+        }
+
+        /// <summary>换局后每位连接者可收到一次新的阵营通知。</summary>
+        public void ResetConnectedPlayersForNextRound()
+        {
+            BeginScenePrompts();
+            _roster.ResetConnectedPlayersForNextRound();
+        }
 
         public void TickPendingJoins()
         {
@@ -112,7 +135,7 @@ namespace Networking.Session
                     _host.Notify("下一局选阵营中，通知新客户端选阵营。");
                     _pendingJoinClientIds.Remove(clientId);
                     _roster.MarkConnected(clientId);
-                    Managers.SpawnManager.Instance?.RequestPostMatchFactionSelectForClient(clientId);
+                    NotifyFactionSelectOnce(clientId, true);
                     return;
                 }
 
@@ -173,6 +196,7 @@ namespace Networking.Session
             if (network != null && network.IsHost)
             {
                 _pendingJoinClientIds.Remove(clientId);
+                _factionPromptedClientIds.Remove(clientId);
                 _roster.Remove(clientId);
                 if (clientId != network.LocalClientId)
                 {
@@ -241,7 +265,7 @@ namespace Networking.Session
                     _roster.MarkConnected(clientId);
                 }
 
-                Managers.SpawnManager.Instance?.RequestPostMatchFactionSelectForClient(clientId);
+                NotifyFactionSelectOnce(clientId, true);
                 return true;
             }
 
@@ -261,8 +285,33 @@ namespace Networking.Session
                 _host.Notify("对手重新加入，请重新选择阵营。");
             }
 
-            Managers.SpawnManager.Instance.RequestFactionSelectForClient(clientId);
+            NotifyFactionSelectOnce(clientId, false);
             return true;
+        }
+
+        /// <summary>仅在可发送且尚未通知时记录提示，已提交者不再弹窗。</summary>
+        public void NotifyFactionSelectOnce(ulong clientId, bool postMatch = false)
+        {
+            var spawn = Managers.SpawnManager.Instance;
+            if (spawn == null || !spawn.IsSpawned)
+            {
+                _pendingJoinClientIds.Add(clientId);
+                return;
+            }
+            if (_roster.GetStatus(clientId) == PlayerSessionStatus.None || _roster.HasChosenTeam(clientId)
+                || !_factionPromptedClientIds.Add(clientId))
+            {
+                return;
+            }
+
+            if (postMatch)
+            {
+                Managers.SpawnManager.Instance?.RequestPostMatchFactionSelectForClient(clientId);
+            }
+            else
+            {
+                Managers.SpawnManager.Instance?.RequestFactionSelectForClient(clientId);
+            }
         }
 
         public static bool CanCountClientForCapture(ulong clientId, PlayerSessionRoster roster)

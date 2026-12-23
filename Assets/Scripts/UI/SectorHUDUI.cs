@@ -7,16 +7,11 @@ using World;
 namespace UI
 {
     /// <summary>
-    /// 《人间地狱》风格顶栏：正中倒计时 + 五格战区链条（锁头 / 双色填充 / 徽章）。
+    /// 《人间地狱》风格顶栏：正中倒计时 + 按地图顺序排列的战区链条（锁头 / 双色填充 / 徽章）。
     /// </summary>
     public class SectorHUDUI : MonoBehaviour
     {
-        static readonly string[] SectorOrder =
-        {
-            "Sector_A", "Sector_B", "Sector_C", "Sector_D", "Sector_E"
-        };
-
-        static readonly string[] BadgeGlyphs = { "A", "B", "C", "D", "E" };
+        static int _cacheVersion;
 
         static readonly string[] LegacyChildNames =
         {
@@ -32,9 +27,13 @@ namespace UI
 
         Text _timerText;
         HudBlock[] _blocks;
-        SectorManager[] _allManagers;
+        Config.MapConfig _map;
+        SectorRuntimeSet _sectors;
+        Transform _chain;
         Sprite _whiteSprite;
-        bool _built;
+        int _seenVersion;
+        int _displayedSeconds = -1;
+        bool _dirty;
 
         sealed class HudBlock
         {
@@ -46,23 +45,66 @@ namespace UI
             public Text Badge;
         }
 
-        void Start()
+        void Awake()
         {
             HideLegacyChildren();
-            EnsureChain();
+            BuildHeader();
         }
 
-        void Update()
+        void OnEnable()
         {
-            if (!_built)
-            {
-                EnsureChain();
-            }
-
-            RefreshManagerCache();
-            RefreshTimer();
-            RefreshBlocks();
+            _dirty = true;
+            RefreshHud();
         }
+
+        void OnDisable()
+        {
+            BindSectors(null);
+        }
+
+        void OnDestroy()
+        {
+            if (_whiteSprite != null)
+                Destroy(_whiteSprite);
+        }
+
+        void LateUpdate() => RefreshHud();
+
+        /// <summary>处理延迟生成和换图，合并同帧通知；首次绑定直接读取当前快照。</summary>
+        void RefreshHud()
+        {
+            MatchGameManager match = MatchGameManager.Instance;
+            bool ready = match != null && match.IsSpawned;
+            Config.MapConfig map = ready ? match.Map : null;
+            int count = map != null ? map.Count : 0;
+            if (!ReferenceEquals(_map, map) || (_blocks?.Length ?? 0) != count)
+                RebuildChain(map, count);
+
+            BindSectors(ready ? match.Sectors : null);
+            RefreshTimer(ready ? Mathf.Max(0, Mathf.CeilToInt(match.RemainingSeconds)) : -1);
+            if (!_dirty && _seenVersion == _cacheVersion)
+                return;
+
+            _dirty = false;
+            _seenVersion = _cacheVersion;
+            for (int i = 0; i < count; i++)
+                ApplyBlock(_blocks[i], _sectors?.Find(map.IdAt(i)));
+        }
+
+        void BindSectors(SectorRuntimeSet sectors)
+        {
+            if (ReferenceEquals(_sectors, sectors))
+                return;
+
+            if (_sectors != null)
+                _sectors.Changed -= MarkDirty;
+            _sectors = sectors;
+            if (_sectors != null)
+                _sectors.Changed += MarkDirty;
+            _dirty = true;
+        }
+
+        void MarkDirty() => _dirty = true;
 
         void HideLegacyChildren()
         {
@@ -80,13 +122,8 @@ namespace UI
             }
         }
 
-        void EnsureChain()
+        void BuildHeader()
         {
-            if (_built)
-            {
-                return;
-            }
-
             RectTransform root = transform as RectTransform;
             if (root != null)
             {
@@ -98,18 +135,30 @@ namespace UI
             }
 
             _whiteSprite = CreateWhiteSprite();
-            Font font = GetHudFont();
+            _timerText = CreateTimer(GetHudFont());
+        }
 
-            _timerText = CreateTimer(font);
-            Transform chain = CreateChain();
-            _blocks = new HudBlock[SectorOrder.Length];
-            for (int i = 0; i < SectorOrder.Length; i++)
+        void RebuildChain(Config.MapConfig map, int count)
+        {
+            if (_chain != null)
             {
-                _blocks[i] = CreateBlock(chain, SectorOrder[i], BadgeGlyphs[i], font);
+                _chain.gameObject.SetActive(false);
+                Destroy(_chain.gameObject);
             }
 
-            _built = true;
-            GameLog.Info("SectorHUD", "已生成五格战区链条");
+            _map = map;
+            _dirty = true;
+            _blocks = new HudBlock[count];
+            if (count == 0)
+                return;
+
+            _chain = CreateChain();
+            for (int i = 0; i < count; i++)
+            {
+                string badge = i < 26 ? ((char)('A' + i)).ToString() : (i + 1).ToString();
+                _blocks[i] = CreateBlock(_chain, map.IdAt(i), badge, _timerText.font);
+            }
+            GameLog.Info("SectorHUD", $"已生成 {count} 格战区链条");
         }
 
         Text CreateTimer(Font font)
@@ -130,7 +179,7 @@ namespace UI
             text.alignment = TextAnchor.MiddleCenter;
             text.color = Color.white;
             text.raycastTarget = false;
-            text.text = "15:00";
+            text.text = "--:--";
             return text;
         }
 
@@ -146,7 +195,7 @@ namespace UI
             rect.offsetMax = new Vector2(0f, -30f);
 
             HorizontalLayoutGroup layout = go.AddComponent<HorizontalLayoutGroup>();
-            layout.spacing = 3f;
+            layout.spacing = Mathf.Min(3f, 64f / _blocks.Length);
             layout.childAlignment = TextAnchor.MiddleCenter;
             layout.childControlWidth = true;
             layout.childControlHeight = true;
@@ -158,7 +207,7 @@ namespace UI
 
         HudBlock CreateBlock(Transform chain, string sectorId, string badge, Font font)
         {
-            GameObject blockGo = new GameObject("Block_" + sectorId[^1], typeof(RectTransform));
+            GameObject blockGo = new GameObject("Block_" + sectorId, typeof(RectTransform));
             blockGo.transform.SetParent(chain, false);
             blockGo.AddComponent<LayoutElement>().flexibleWidth = 1f;
 
@@ -175,10 +224,12 @@ namespace UI
             dimmer.raycastTarget = false;
             dimmer.enabled = false;
 
-            Text lockText = CreateCenteredText(overlayGo.transform, "LockIcon", "锁", font, 18);
+            int availableWidth = Mathf.Max(1, 576 / _blocks.Length);
+            Text lockText = CreateCenteredText(overlayGo.transform, "LockIcon", "锁", font, Mathf.Min(18, availableWidth));
             lockText.color = lockIconColor;
 
-            Text badgeText = CreateCenteredText(blockGo.transform, "BadgeIcon", badge, font, 22);
+            int badgeSize = Mathf.Clamp(availableWidth / badge.Length, 1, 22);
+            Text badgeText = CreateCenteredText(blockGo.transform, "BadgeIcon", badge, font, badgeSize);
             badgeText.fontStyle = FontStyle.Bold;
 
             return new HudBlock
@@ -262,76 +313,27 @@ namespace UI
             return osFont != null ? osFont : RuntimeUiFactory.GetUiFont();
         }
 
-        void RefreshManagerCache()
+        /// <summary>兼容开局和重载通知，让所有 HUD 在下一次刷新时重读快照。</summary>
+        public static void InvalidateManagerCache() => _cacheVersion++;
+
+        void RefreshTimer(int total)
         {
-            if (_allManagers != null && _allManagers.Length >= 5 && ManagersStillValid(_allManagers))
-            {
+            if (_displayedSeconds == total)
                 return;
-            }
 
-            _allManagers = SectorManager.FindAll();
-        }
-
-        /// <summary>开新局或场景重载后，丢掉旧的 SectorManager 引用。</summary>
-        public static void InvalidateManagerCache()
-        {
-            SectorHUDUI[] huds = FindObjectsByType<SectorHUDUI>(FindObjectsInactive.Include, FindObjectsSortMode.None);
-            for (int i = 0; i < huds.Length; i++)
-            {
-                if (huds[i] != null)
-                {
-                    huds[i]._allManagers = null;
-                }
-            }
-        }
-
-        static bool ManagersStillValid(SectorManager[] managers)
-        {
-            for (int i = 0; i < managers.Length; i++)
-            {
-                if (managers[i] == null || !managers[i].IsSpawned)
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-
-        void RefreshTimer()
-        {
-            if (_timerText == null)
-            {
-                return;
-            }
-
-            MatchGameManager match = MatchGameManager.Instance;
-            if (match == null || !match.IsSpawned)
+            _displayedSeconds = total;
+            if (total < 0)
             {
                 _timerText.text = "--:--";
                 return;
             }
 
-            int total = Mathf.Max(0, Mathf.CeilToInt(match.MatchTimer.Value));
             int hours = total / 3600;
             int minutes = total % 3600 / 60;
             int seconds = total % 60;
             _timerText.text = hours > 0
                 ? hours + ":" + minutes.ToString("00") + ":" + seconds.ToString("00")
                 : minutes.ToString("00") + ":" + seconds.ToString("00");
-        }
-
-        void RefreshBlocks()
-        {
-            if (_blocks == null)
-            {
-                return;
-            }
-
-            for (int i = 0; i < SectorOrder.Length; i++)
-            {
-                ApplyBlock(_blocks[i], FindCached(SectorOrder[i]));
-            }
         }
 
         static void ApplyBlock(HudBlock block, SectorManager manager)
@@ -398,24 +400,6 @@ namespace UI
             image.fillOrigin = (int)origin;
             image.fillAmount = Mathf.Clamp01(amount);
             image.enabled = true;
-        }
-
-        SectorManager FindCached(string sectorId)
-        {
-            if (_allManagers == null)
-            {
-                return SectorManager.FindBySectorId(sectorId);
-            }
-
-            for (int i = 0; i < _allManagers.Length; i++)
-            {
-                if (_allManagers[i] != null && _allManagers[i].SectorId == sectorId)
-                {
-                    return _allManagers[i];
-                }
-            }
-
-            return null;
         }
     }
 }

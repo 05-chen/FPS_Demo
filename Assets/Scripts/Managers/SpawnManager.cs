@@ -87,13 +87,14 @@ namespace Managers
         /// </summary>
         public bool SpawnForClient(TeamId team, ulong clientId)
         {
-            if (!IsServer)
+            if (!IsServer || !IsSpawned)
             {
-                GameLog.Warn("Spawn", "只有主机/服务器能生成玩家。");
+                GameLog.Warn("Spawn", "生成前置条件未满足：需要服务器权限和已生成的 SpawnManager。");
                 return false;
             }
 
-            if (!MatchRules.AllowsPlayerSpawn(MatchGameManager.CurrentPhase) || MatchGameManager.IsMatchOver)
+            MatchRoundPhase phase = MatchGameManager.CurrentPhase;
+            if (!MatchRules.AllowsPlayerSpawn(phase) || MatchGameManager.IsMatchOver)
             {
                 GameLog.Warn("Spawn", "结算/准备下一局期间拒绝为 clientId=" + clientId + " 生成玩家。phase="
                     + MatchGameManager.CurrentPhase);
@@ -101,6 +102,7 @@ namespace Managers
             }
 
             if (NetworkManager.Singleton == null
+                || !NetworkManager.Singleton.IsListening
                 || !NetworkManager.Singleton.ConnectedClients.ContainsKey(clientId))
             {
                 GameLog.Warn("Spawn", "clientId=" + clientId + " 不在当前连接列表，拒绝生成玩家。");
@@ -145,23 +147,23 @@ namespace Managers
                 }
             }
 
-            PlayerController playerController = playerNet.GetComponent<PlayerController>();
-            playerController?.PersistTeam(team);
+            if (!playerNet.IsSpawned || !playerNet.TryGetComponent(out PlayerHealth health))
+            {
+                GameLog.Error("Spawn", "玩家对象未生成或缺少 PlayerHealth，clientId=" + clientId);
+                return false;
+            }
 
-            PlayerHealth health = playerNet.GetComponent<PlayerHealth>();
-            health?.RememberSpawnTeam(team);
+            playerNet.GetComponent<PlayerController>()?.PersistTeam(team);
+            health.RememberSpawnTeam(team);
+            health.ParticipatingRound.Value = MatchGameManager.CurrentRoundId;
 
             ClientRpcParams targetClient = new ClientRpcParams
             {
                 Send = new ClientRpcSendParams { TargetClientIds = new[] { clientId } }
             };
 
+            if (health.IsDead) health.Revive();
             NotifyPlayerSpawnedClientRpc((int)team, spawnPosition, spawnRotation, targetClient);
-
-            if (health != null && health.IsDead)
-            {
-                health.Revive();
-            }
 
             return true;
         }
@@ -240,10 +242,10 @@ namespace Managers
 
             GameObject instance = Instantiate(prefab, spawnPosition, spawnRotation);
             NetworkObject networkObject = instance.GetComponent<NetworkObject>();
-            if (networkObject == null)
+            if (networkObject == null || networkObject.IsSpawned || !instance.TryGetComponent<PlayerHealth>(out _))
             {
                 Destroy(instance);
-                Debug.LogError("[SpawnManager] PlayerPrefab 缺少 NetworkObject。");
+                GameLog.Error("Spawn", "PlayerPrefab 缺少 NetworkObject、PlayerHealth 或已生成。");
                 return null;
             }
 

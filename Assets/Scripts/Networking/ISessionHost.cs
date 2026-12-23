@@ -14,6 +14,9 @@ namespace Networking
 
         void Fail(string message);
 
+        /// <summary>结束当前会话并恢复大厅入口。</summary>
+        void LeaveSession();
+
         void SetState(LobbySessionState state);
 
         Coroutine Run(IEnumerator routine);

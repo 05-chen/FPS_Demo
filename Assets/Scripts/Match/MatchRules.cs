@@ -8,6 +8,11 @@ namespace Match
     /// </summary>
     public static class MatchRules
     {
+        /// <summary>仅为本局尚未关闭结果的参赛者恢复结算。</summary>
+        public static bool CanShowResult(MatchRoundPhase phase, uint round, uint participantRound, uint dismissedRound) =>
+            MatchRoundPhaseRules.IsPostMatchWaitingPhase(phase) && round != 0
+            && participantRound == round && dismissedRound != round;
+
         public static bool AllowsPlayerSpawn(MatchRoundPhase phase) =>
             !MatchRoundPhaseRules.IsPostMatchBlocked(phase);
 

@@ -340,6 +340,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: def475e05b612b2428855e1dd8e9d6b8, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   sectorId: Sector_A
   defaultOwner: 1
   gridSectorArea: {fileID: 30654748}
@@ -802,6 +803,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: def475e05b612b2428855e1dd8e9d6b8, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   sectorId: Sector_C
   defaultOwner: 0
   gridSectorArea: {fileID: 615075081}
@@ -949,6 +951,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 7e4a1c9b2d8f46e0a3b5c6d7e8f90123, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   matchDurationSeconds: 900
   returnToLobbyDelay: 5
 --- !u!1 &713392276
@@ -1306,6 +1309,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: def475e05b612b2428855e1dd8e9d6b8, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   sectorId: Sector_B
   defaultOwner: 0
   gridSectorArea: {fileID: 1091669331}
@@ -1639,6 +1643,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: def475e05b612b2428855e1dd8e9d6b8, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   sectorId: Sector_E
   defaultOwner: 2
   gridSectorArea: {fileID: 1165111435}
@@ -3474,6 +3479,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: def475e05b612b2428855e1dd8e9d6b8, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
+  _map: {fileID: 11400000, guid: c64dec6cd01845f58c912be216373a29, type: 2}
   sectorId: Sector_D
   defaultOwner: 0
   gridSectorArea: {fileID: 2120302546}

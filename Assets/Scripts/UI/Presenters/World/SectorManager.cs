@@ -1,3 +1,5 @@
+using System.Collections.Generic;
+using Config;
 using Core;
 using Unity.Netcode;
 using UnityEngine;
@@ -5,23 +7,28 @@ using UnityEngine;
 namespace World
 {
     /// <summary>
-    /// 单个线性战区（Sector_A ~ Sector_E）。场景多实例，左右邻居决定攻防解锁。
+    /// 单个线性战区。邻接、总部和占领参数优先读 <see cref="MapConfig"/>；
     /// 网格只感知驻留；核心圈人数仅在该阵营处于前线时才推动 CaptureProgress。
     /// </summary>
     public class SectorManager : NetworkBehaviour
     {
+        [Header("地图配置（可空，空则用 Resources/Configs/GameplayMap）")]
+        [SerializeField] MapConfig _map;
+
         [Header("战区标识")]
         [SerializeField] string sectorId = "Sector_C";
-        [Tooltip("A 区设 Red，E 区设 Blue，B/C/D 设 None")]
+        [Tooltip("无地图配置时的开局归属")]
         [SerializeField] TeamId defaultOwner = TeamId.None;
 
         [Header("区域 Trigger")]
         [SerializeField] GridSectorArea gridSectorArea;
         [SerializeField] StrongpointArea strongPointArea;
 
-        [Header("线性邻居（左=更靠红方 HQ，右=更靠蓝方 HQ）")]
+        [Header("线性邻居（无地图配置时使用；左=更靠红方 HQ，右=更靠蓝方 HQ）")]
         [SerializeField] SectorManager leftNeighbor;
         [SerializeField] SectorManager rightNeighbor;
+
+        static readonly List<SectorManager> _registeredCopy = new List<SectorManager>();
 
         [Header("网络同步变量")]
         public readonly NetworkVariable<TeamId> OwnerTeam = new NetworkVariable<TeamId>(
@@ -88,6 +95,9 @@ namespace World
         public override void OnNetworkSpawn()
         {
             base.OnNetworkSpawn();
+            ApplyMapDefinition();
+            RegisterWithRuntimeSet();
+            SubscribeHudState();
             if (!IsServer)
             {
                 return;
@@ -98,6 +108,8 @@ namespace World
 
         public override void OnNetworkDespawn()
         {
+            UnsubscribeHudState();
+            UnregisterFromRuntimeSet();
             if (NetworkManager != null)
             {
                 NetworkManager.OnClientDisconnectCallback -= HandleClientDisconnected;
@@ -108,6 +120,8 @@ namespace World
 
         public override void OnDestroy()
         {
+            UnsubscribeHudState();
+            UnregisterFromRuntimeSet();
             if (NetworkManager != null)
             {
                 NetworkManager.OnClientDisconnectCallback -= HandleClientDisconnected;
@@ -123,15 +137,41 @@ namespace World
                 return;
             }
 
+            if (MatchGameManager.Instance != null
+                && MatchGameManager.CurrentPhase != MatchRoundPhase.Playing)
+            {
+                return;
+            }
+
             EvaluateFrontlineForces(out activeRedWeight, out activeBlueWeight);
             SyncOccupantCounts(activeRedWeight, activeBlueWeight);
             if (activeRedWeight > 0 && activeBlueWeight > 0)
             {
                 HasBeenContested.Value = true;
             }
+
+            if (!NeedsCaptureTick(activeRedWeight, activeBlueWeight))
+            {
+                SnapRearGuardedProgress();
+                return;
+            }
+
             UpdateCaptureLogic(activeRedWeight, activeBlueWeight);
             SnapRearGuardedProgress();
             LogCaptureState(activeRedWeight, activeBlueWeight);
+        }
+
+        /// <summary>无人、无衰减且进度已停住时，跳过本帧占领计算。</summary>
+        bool NeedsCaptureTick(int redWeight, int blueWeight)
+        {
+            if (redWeight > 0 || blueWeight > 0)
+            {
+                return IsCapturable;
+            }
+
+            SectorData data = strongPointArea != null ? strongPointArea.sectorData : null;
+            float decay = data != null ? Mathf.Max(0f, data.emptyDecayPerSecond) : 0f;
+            return decay > 0f && !Mathf.Approximately(CaptureProgress.Value, 0f) && IsCapturable;
         }
 
         /// <summary>打满 ±1 时闩上历史占领标记，且不再清回 false。</summary>
@@ -163,8 +203,8 @@ namespace World
             return SectorCaptureRules.IsActiveFrontlineFor(
                 team,
                 OwnerTeam.Value,
-                IsOwnedBy(leftNeighbor, team),
-                IsOwnedBy(rightNeighbor, team));
+                IsOwnedBy(LeftNeighbor, team),
+                IsOwnedBy(RightNeighbor, team));
         }
 
         /// <summary>邻接控制链：该阵营是否已连接本区（可攻）。不含己方占领区的防守权。</summary>
@@ -188,12 +228,12 @@ namespace World
 
                 if (OwnerTeam.Value == TeamId.Red)
                 {
-                    return IsOwnedBy(rightNeighbor, TeamId.Red);
+                    return IsOwnedBy(RightNeighbor, TeamId.Red);
                 }
 
                 if (OwnerTeam.Value == TeamId.Blue)
                 {
-                    return IsOwnedBy(leftNeighbor, TeamId.Blue);
+                    return IsOwnedBy(LeftNeighbor, TeamId.Blue);
                 }
 
                 return false;
@@ -219,6 +259,89 @@ namespace World
         /// <summary>网格驻留查询，供后续兵种部署使用。</summary>
         public bool IsPlayerInGrid(ulong clientId) =>
             gridSectorArea != null && gridSectorArea.IsPlayerInGrid(clientId);
+
+        SectorManager LeftNeighbor => ResolveNeighbor(-1, leftNeighbor);
+
+        SectorManager RightNeighbor => ResolveNeighbor(1, rightNeighbor);
+
+        MapConfig ResolveMap() => _map != null ? _map : GameConfigCatalog.Map;
+
+        SectorRuntimeSet ResolveRuntimeSet()
+        {
+            MapConfig map = ResolveMap();
+            return map != null ? map.Sectors : null;
+        }
+
+        SectorManager ResolveNeighbor(int offset, SectorManager fallback)
+        {
+            MapConfig map = ResolveMap();
+            if (map == null || map.Sectors == null)
+            {
+                return fallback;
+            }
+
+            string neighborId = offset < 0 ? map.LeftId(sectorId) : map.RightId(sectorId);
+            return string.IsNullOrEmpty(neighborId) ? null : map.Sectors.Find(neighborId);
+        }
+
+        void ApplyMapDefinition()
+        {
+            MapConfig map = ResolveMap();
+            if (map == null || !map.TryResolve(sectorId, out SectorDefinition definition, out _))
+            {
+                return;
+            }
+
+            defaultOwner = definition.Owner;
+        }
+
+        void RegisterWithRuntimeSet()
+        {
+            SectorRuntimeSet set = ResolveRuntimeSet();
+            if (set == null)
+            {
+                GameLog.Warn("Sector", sectorId + " 未找到 SectorRuntimeSet，暂不登记。");
+                return;
+            }
+
+            set.Register(this);
+        }
+
+        void UnregisterFromRuntimeSet()
+        {
+            ResolveRuntimeSet()?.Unregister(this);
+        }
+
+        void SubscribeHudState()
+        {
+            OwnerTeam.OnValueChanged += HandleOwnerChanged;
+            CaptureProgress.OnValueChanged += HandleHudFloatChanged;
+            OccupantRedCount.OnValueChanged += HandleHudIntChanged;
+            OccupantBlueCount.OnValueChanged += HandleHudIntChanged;
+            HasBeenCaptured.OnValueChanged += HandleHudBoolChanged;
+            HasBeenContested.OnValueChanged += HandleHudBoolChanged;
+        }
+
+        void UnsubscribeHudState()
+        {
+            OwnerTeam.OnValueChanged -= HandleOwnerChanged;
+            CaptureProgress.OnValueChanged -= HandleHudFloatChanged;
+            OccupantRedCount.OnValueChanged -= HandleHudIntChanged;
+            OccupantBlueCount.OnValueChanged -= HandleHudIntChanged;
+            HasBeenCaptured.OnValueChanged -= HandleHudBoolChanged;
+            HasBeenContested.OnValueChanged -= HandleHudBoolChanged;
+        }
+
+        void HandleOwnerChanged(TeamId previous, TeamId current)
+        {
+            ResolveRuntimeSet()?.NotifyOwnership();
+        }
+
+        void HandleHudFloatChanged(float previous, float current) => ResolveRuntimeSet()?.NotifyHud();
+
+        void HandleHudIntChanged(int previous, int current) => ResolveRuntimeSet()?.NotifyHud();
+
+        void HandleHudBoolChanged(bool previous, bool current) => ResolveRuntimeSet()?.NotifyHud();
 
         static bool IsOwnedBy(SectorManager neighbor, TeamId team)
         {
@@ -246,14 +369,15 @@ namespace World
             }
 
             strongPointArea.EvaluateActivePlayers(out int redInCircle, out int blueInCircle);
+            int weight = ResolveCaptureWeight();
             if (CanOccupyOrDefend(TeamId.Red))
             {
-                redWeight = redInCircle;
+                redWeight = redInCircle * weight;
             }
 
             if (CanOccupyOrDefend(TeamId.Blue))
             {
-                blueWeight = blueInCircle;
+                blueWeight = blueInCircle * weight;
             }
         }
 
@@ -300,10 +424,7 @@ namespace World
             }
 
             SectorData data = strongPointArea != null ? strongPointArea.sectorData : null;
-            float fallbackDuration = Config.GameConfigCatalog.Match != null
-                ? Config.GameConfigCatalog.Match.DefaultCaptureDurationSeconds
-                : 15f;
-            float duration = Mathf.Max(1f, data != null ? data.captureDuration : fallbackDuration);
+            float duration = ResolveCaptureDuration(data);
             float decay = data != null ? Mathf.Max(0f, data.emptyDecayPerSecond) : 0f;
             float current = SectorCaptureRules.ApplyCaptureTick(
                 CaptureProgress.Value,
@@ -491,14 +612,65 @@ namespace World
         public int DebugActiveBlueWeight => activeBlueWeight;
         public bool DebugIgnoresFrontline => _debugIgnoreFrontline;
 
-        /// <summary>场景内全部战区（含尚未 Spawn）。</summary>
-        public static SectorManager[] FindAll() =>
-            FindObjectsByType<SectorManager>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        float ResolveCaptureDuration(SectorData data)
+        {
+            MapConfig map = ResolveMap();
+            if (map != null && map.TryResolve(sectorId, out SectorDefinition definition, out _))
+            {
+                return definition.Duration;
+            }
 
-        /// <summary>按 SectorId 查找（如 Sector_C）。</summary>
+            float fallbackDuration = GameConfigCatalog.Match != null
+                ? GameConfigCatalog.Match.DefaultCaptureDurationSeconds
+                : 15f;
+            return Mathf.Max(1f, data != null ? data.captureDuration : fallbackDuration);
+        }
+
+        int ResolveCaptureWeight()
+        {
+            MapConfig map = ResolveMap();
+            if (map != null && map.TryResolve(sectorId, out SectorDefinition definition, out _))
+            {
+                return definition.Weight;
+            }
+
+            return strongPointArea != null ? Mathf.Max(1, strongPointArea.CaptureWeight) : 1;
+        }
+
+        static SectorRuntimeSet ResolveSharedRuntimeSet()
+        {
+            if (MatchGameManager.Instance != null && MatchGameManager.Instance.Sectors != null)
+            {
+                return MatchGameManager.Instance.Sectors;
+            }
+
+            return GameConfigCatalog.Map != null ? GameConfigCatalog.Map.Sectors : null;
+        }
+
+        /// <summary>已登记战区；登记表为空时才回退到场景查找，供测试和启动瞬间使用。</summary>
+        public static SectorManager[] FindAll()
+        {
+            SectorRuntimeSet set = ResolveSharedRuntimeSet();
+            if (set != null && set.Count > 0)
+            {
+                set.CopyTo(_registeredCopy);
+                return _registeredCopy.ToArray();
+            }
+
+            return FindObjectsByType<SectorManager>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
+        }
+
+        /// <summary>按 SectorId 查找。优先读运行时登记表。</summary>
         public static SectorManager FindBySectorId(string id)
         {
-            SectorManager[] managers = FindAll();
+            SectorRuntimeSet set = ResolveSharedRuntimeSet();
+            SectorManager registered = set != null ? set.Find(id) : null;
+            if (registered != null)
+            {
+                return registered;
+            }
+
+            SectorManager[] managers = FindObjectsByType<SectorManager>(FindObjectsInactive.Exclude, FindObjectsSortMode.None);
             for (int i = 0; i < managers.Length; i++)
             {
                 if (managers[i] != null && managers[i].SectorId == id)

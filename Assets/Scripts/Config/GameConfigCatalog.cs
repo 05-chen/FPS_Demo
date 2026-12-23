@@ -11,11 +11,13 @@ namespace Config
         const string TeamSpawnResourcePath = "Configs/TeamSpawnConfig";
         const string WeaponResourcePath = "Configs/WeaponConfig";
         const string SceneFlowResourcePath = "Configs/SceneFlowConfig";
+        const string MapResourcePath = "Configs/GameplayMap";
 
         static MatchConfig _match;
         static TeamSpawnConfig _teamSpawn;
         static WeaponConfig _weapon;
         static SceneFlowConfig _sceneFlow;
+        static MapConfig _map;
         static bool _loaded;
 
         public static MatchConfig Match
@@ -54,6 +56,15 @@ namespace Config
             }
         }
 
+        public static MapConfig Map
+        {
+            get
+            {
+                EnsureLoaded();
+                return _map;
+            }
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStatics()
         {
@@ -61,6 +72,7 @@ namespace Config
             _teamSpawn = null;
             _weapon = null;
             _sceneFlow = null;
+            _map = null;
             _loaded = false;
         }
 
@@ -76,6 +88,7 @@ namespace Config
             _teamSpawn = Resources.Load<TeamSpawnConfig>(TeamSpawnResourcePath);
             _weapon = Resources.Load<WeaponConfig>(WeaponResourcePath);
             _sceneFlow = Resources.Load<SceneFlowConfig>(SceneFlowResourcePath);
+            _map = Resources.Load<MapConfig>(MapResourcePath);
 
             if (_match == null)
             {
@@ -99,6 +112,11 @@ namespace Config
             {
                 _sceneFlow = ScriptableObject.CreateInstance<SceneFlowConfig>();
                 GameLog.Warn("Config", "未找到 Resources/Configs/SceneFlowConfig，使用内存默认值。");
+            }
+
+            if (_map == null)
+            {
+                GameLog.Error("Config", "未找到 Resources/Configs/GameplayMap，战区登记和胜负判定无法读取地图配置。");
             }
         }
     }

@@ -1,0 +1,21 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 47f864dcabc74e0db20114ff48221a07, type: 3}
+  m_Name: GameplayMap
+  m_EditorClassIdentifier:
+  _sectors: {fileID: 11400000, guid: 6a9cdb2578144f09a6cf556a6b37760d, type: 2}
+  _line:
+  - {_id: Sector_A, _owner: 1, _duration: 15, _weight: 1}
+  - {_id: Sector_B, _owner: 0, _duration: 15, _weight: 1}
+  - {_id: Sector_C, _owner: 0, _duration: 15, _weight: 1}
+  - {_id: Sector_D, _owner: 0, _duration: 15, _weight: 1}
+  - {_id: Sector_E, _owner: 2, _duration: 15, _weight: 1}

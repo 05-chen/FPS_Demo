@@ -263,6 +263,10 @@ public sealed class SteamLobbySession : MonoBehaviour, ISessionHost
         return _admission.AllowsSpawn(clientId);
     }
 
+    /// <summary>复活要求已正式参赛，而非仅提交阵营。</summary>
+    public static bool IsParticipant(ulong clientId) => Instance != null && Instance._admission != null
+        && PlayerSessionRules.IsMatchParticipant(Instance._admission.GetStatus(clientId));
+
     public static bool CanCountClientForCapture(ulong clientId)
     {
         if (Instance == null || Instance._admission == null)

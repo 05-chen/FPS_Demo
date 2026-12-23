@@ -23,6 +23,7 @@ namespace Match
         readonly MonoBehaviour _runner;
         readonly PlayerAdmissionService _admission;
         readonly NetworkSessionService _network;
+        readonly MatchSceneLoader _sceneLoader = new MatchSceneLoader();
 
         bool _matchLoadStarted;
         bool _gameplayStarted;
@@ -96,9 +97,8 @@ namespace Match
                 return;
             }
 
-            if (_admission.GetTeam(clientId) == team
-                && status == PlayerSessionStatus.InMatch
-                && HasSpawnedPlayer(clientId))
+            if (!network.ConnectedClients.ContainsKey(clientId)
+                || (status == PlayerSessionStatus.InMatch && HasSpawnedPlayer(clientId)))
             {
                 return;
             }
@@ -108,7 +108,7 @@ namespace Match
             bool nextRoundReady = _nextRoundPrepared
                 || MatchRules.AllowsIndependentFactionSpawn(phase);
 
-            if (_gameplayStarted || nextRoundReady)
+            if (!_matchLoadStarted && (_gameplayStarted || nextRoundReady))
             {
                 if (Managers.SpawnManager.Instance == null || !Managers.SpawnManager.Instance.IsSpawned)
                 {
@@ -123,8 +123,7 @@ namespace Match
                     _admission.MarkConnected(clientId);
                     GameLog.Error(LogCategory, "玩家生成失败，保持在选阵营阶段。clientId="
                         + clientId + " team=" + team);
-                    MatchGameManager.Instance?.ServerSetRoundPhase(MatchRoundPhase.FactionSelection);
-                    Managers.SpawnManager.Instance.RequestFactionSelectForClient(clientId);
+                    _admission.NotifyFactionSelectOnce(clientId);
                     return;
                 }
 
@@ -147,15 +146,9 @@ namespace Match
                 return;
             }
 
-            if (MatchGameManager.CurrentPhase == MatchRoundPhase.FactionSelection && _gameplayStarted)
-            {
-                return;
-            }
-
+            StopMatchLoad();
             _matchLoadStarted = true;
             UI.Presenters.FactionSelectionPresenter.Hide();
-
-            StopMatchLoad();
             _matchLoadRoutine = _runner.StartCoroutine(LoadMatchAndSpawn());
         }
 
@@ -191,9 +184,13 @@ namespace Match
             }
 
             MatchGameManager match = MatchGameManager.Instance;
-            if (match != null && match.IsSpawned)
+            if (match == null || !match.IsSpawned
+                || !MatchStateMachine.CanTransition(MatchGameManager.CurrentPhase, MatchRoundPhase.PreparingNextRound)
+                || !MatchStateMachine.CanTransition(MatchRoundPhase.PreparingNextRound, MatchRoundPhase.FactionSelection)
+                || !match.ServerSetRoundPhase(MatchRoundPhase.PreparingNextRound))
             {
-                match.ServerSetRoundPhase(MatchRoundPhase.PreparingNextRound);
+                GameLog.Error(LogCategory, "准备下一局阶段转换失败，未修改会话或全局回合状态。");
+                return;
             }
 
             StopMatchLoad();
@@ -205,16 +202,14 @@ namespace Match
 
             UI.Presenters.FactionSelectionPresenter.Hide();
 
+            if (!match.ServerBeginNewRound())
+            {
+                GameLog.Error(LogCategory, "准备下一局失败，未重置据点或通知客户端。");
+                return;
+            }
+
             SectorManager.ServerResetAllForNewMatch();
-            if (match != null && match.IsSpawned)
-            {
-                match.ServerBeginNewRound();
-                match.NotifyMatchResetClientRpc();
-            }
-            else
-            {
-                GameLog.Warn(LogCategory, "PrepareNextRound 时 MatchGameManager 未就绪。");
-            }
+            match.NotifyMatchResetClientRpc();
 
             _gameplayStarted = true;
             _nextRoundPrepared = true;
@@ -223,12 +218,15 @@ namespace Match
 
         IEnumerator LoadMatchAndSpawn()
         {
+            // 等协程句柄保存后再处理可能同步失败的加载请求。
+            yield return null;
             string sceneName = GameScenes.ForMatch(_network.IsOfflineSession);
             _host.Notify("正在进入场景：" + sceneName);
 
             NetworkManager network = NetworkManager.Singleton;
-            if (network == null)
+            if (network == null || !network.IsServer || !network.IsListening || network.ShutdownInProgress)
             {
+                AbortLoad("开局前网络会话已结束。");
                 yield break;
             }
 
@@ -242,38 +240,28 @@ namespace Match
                     _host.Notify("主机新开一局，重新加载对局场景以同步双方顶栏。");
                 }
 
-                bool loaded = false;
-                void OnLoaded(string loadedName, LoadSceneMode mode, List<ulong> completed, List<ulong> timedOut)
-                {
-                    if (loadedName == sceneName)
-                    {
-                        loaded = true;
-                    }
-                }
-
-                network.SceneManager.OnLoadEventCompleted += OnLoaded;
-                SceneEventProgressStatus status = network.SceneManager.LoadScene(sceneName, LoadSceneMode.Single);
-                if (status != SceneEventProgressStatus.Started)
-                {
-                    network.SceneManager.OnLoadEventCompleted -= OnLoaded;
-                    GameLog.Error(LogCategory, "加载场景失败：" + sceneName + "，状态=" + status + "。请确认该场景已勾进 Build Settings。");
-                    _matchLoadStarted = false;
-                    yield break;
-                }
-
-                float deadline = Time.realtimeSinceStartup + 30f;
-                while (!loaded && Time.realtimeSinceStartup < deadline)
+                _sceneLoader.Begin(network, sceneName);
+                while (_sceneLoader.Result == MatchSceneLoadResult.Pending && network != null
+                       && network.IsListening && network.IsServer && !network.ShutdownInProgress)
                 {
                     yield return null;
                 }
 
-                network.SceneManager.OnLoadEventCompleted -= OnLoaded;
-                if (!loaded)
+                if (_sceneLoader.Result != MatchSceneLoadResult.Completed || network == null
+                    || !network.IsServer || !network.IsListening || network.ShutdownInProgress)
                 {
-                    GameLog.Error(LogCategory, "加载场景超时：" + sceneName);
-                    _matchLoadStarted = false;
+                    AbortLoad("加载场景未完成：" + sceneName + "，结果=" + _sceneLoader.Result);
                     yield break;
                 }
+
+                foreach (ulong id in _sceneLoader.TimedOutClients)
+                {
+                    if (!network.ConnectedClients.ContainsKey(id)) continue;
+                    GameLog.Warn(LogCategory, "场景加载超时，仅断开该客户端：" + id);
+                    _admission.ExcludeTimedOutClient(id);
+                    network.DisconnectClient(id, "场景加载超时，请重新加入。");
+                }
+                _admission.BeginScenePrompts();
             }
             else
             {
@@ -287,10 +275,10 @@ namespace Match
                 yield return null;
             }
 
-            if (Managers.SpawnManager.Instance == null || !Managers.SpawnManager.Instance.IsSpawned)
+            if (network == null || !network.IsServer || !network.IsListening || network.ShutdownInProgress
+                || Managers.SpawnManager.Instance == null || !Managers.SpawnManager.Instance.IsSpawned)
             {
-                GameLog.Error(LogCategory, "场景已加载，但 SpawnManager 未就绪。");
-                _matchLoadStarted = false;
+                AbortLoad("场景加载后网络或 SpawnManager 未就绪。");
                 yield break;
             }
 
@@ -299,7 +287,12 @@ namespace Match
             {
                 bool openedNewRound = _network.HostOpenedNewRound;
                 _network.HostOpenedNewRound = false;
-                MatchGameManager.ServerHandleMatchEntry(openedNewRound);
+                if ((!_network.IsOfflineSession || MatchGameManager.Instance != null)
+                    && !MatchGameManager.ServerHandleMatchEntry(openedNewRound))
+                {
+                    AbortLoad("进场回合处理失败，中止生成玩家。");
+                    yield break;
+                }
             }
 
             int spawnedCount = 0;
@@ -344,7 +337,7 @@ namespace Match
             {
                 if (!_admission.HasChosenTeam(clientId))
                 {
-                    Managers.SpawnManager.Instance.RequestFactionSelectForClient(clientId);
+                    _admission.NotifyFactionSelectOnce(clientId);
                 }
             }
 
@@ -361,9 +354,10 @@ namespace Match
             }
 
             MatchGameManager match = MatchGameManager.Instance;
-            if (match != null && match.IsSpawned)
+            if (match == null || !match.IsSpawned || !match.ServerSetRoundPhase(MatchRoundPhase.PostMatchWaiting))
             {
-                match.ServerSetRoundPhase(MatchRoundPhase.PostMatchWaiting);
+                _postMatchPipelineRoutine = null;
+                yield break;
             }
 
             _host.Notify("结算等待计时开始（约 5 秒）。");
@@ -377,8 +371,11 @@ namespace Match
             }
 
             ServerPrepareNextRoundKeepingSession();
-            ServerNotifyFactionSelectAfterPrepare();
-            _admission.TryProcessPendingJoins();
+            if (_nextRoundPrepared && MatchGameManager.CurrentPhase == MatchRoundPhase.FactionSelection)
+            {
+                ServerNotifyFactionSelectAfterPrepare();
+                _admission.TryProcessPendingJoins();
+            }
             _postMatchPipelineRoutine = null;
         }
 
@@ -399,7 +396,7 @@ namespace Match
                     _admission.MarkConnected(clientId);
                 }
 
-                Managers.SpawnManager.Instance.RequestPostMatchFactionSelectForClient(clientId);
+                _admission.NotifyFactionSelectOnce(clientId, true);
             }
         }
 
@@ -451,6 +448,16 @@ namespace Match
             }
         }
 
+        void AbortLoad(string reason)
+        {
+            GameLog.Error(LogCategory, reason);
+            _sceneLoader.Cancel();
+            _matchLoadStarted = false;
+            _matchLoadRoutine = null;
+            _host.LeaveSession();
+            _host.Notify(reason + " 已返回大厅，请重新开局。");
+        }
+
         static bool HasSpawnedPlayer(ulong clientId)
         {
             NetworkManager network = NetworkManager.Singleton;
@@ -466,6 +473,8 @@ namespace Match
 
         void StopMatchLoad()
         {
+            _sceneLoader.Cancel();
+            _matchLoadStarted = false;
             if (_matchLoadRoutine == null)
             {
                 return;
