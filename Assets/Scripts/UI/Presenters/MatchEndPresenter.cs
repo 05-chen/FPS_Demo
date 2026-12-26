@@ -11,7 +11,7 @@ namespace UI.Presenters
     {
         public static void Show(TeamId winner, bool isSweep)
         {
-            if (SteamLobbyUI.IsAwaitingPostMatchAdmission)
+            if (LocalMatchUiState.AwaitingPostMatchAdmission)
             {
                 return;
             }

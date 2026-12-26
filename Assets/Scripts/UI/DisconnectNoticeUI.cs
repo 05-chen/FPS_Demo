@@ -29,7 +29,6 @@ namespace UI
             }
 
             var host = new GameObject("DisconnectNoticeUI");
-            DontDestroyOnLoad(host);
             Instance = host.AddComponent<DisconnectNoticeUI>();
             Instance.Build();
             return Instance;

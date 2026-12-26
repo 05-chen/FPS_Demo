@@ -25,5 +25,16 @@ namespace UI.Presenters
             GameplayGate.Release(GameplayGate.Reason.Downed);
             GameplayGate.Release(GameplayGate.Reason.Respawn);
         }
+
+        public static void SetGiveUpProgress(float progress)
+        {
+            if (progress <= 0f)
+            {
+                CombatStatusUI.Instance?.SetGiveUpProgress(0f);
+                return;
+            }
+
+            CombatStatusUI.EnsureInstance().SetGiveUpProgress(progress);
+        }
     }
 }

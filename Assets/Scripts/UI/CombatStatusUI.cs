@@ -46,7 +46,6 @@ namespace UI
             }
 
             var host = new GameObject("CombatStatusUI");
-            DontDestroyOnLoad(host);
             Instance = host.AddComponent<CombatStatusUI>();
             Instance.Build();
             return Instance;
@@ -61,7 +60,6 @@ namespace UI
             }
 
             Instance = this;
-            DontDestroyOnLoad(gameObject);
             Build();
         }
 

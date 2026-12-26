@@ -28,11 +28,9 @@ public sealed class PlayerLifePresentation
         {
             case PlayerLifeState.Downed:
                 _status?.SetInjuryFromLifeState(InjuryState.DBNO_Torso);
-                UI.Presenters.CombatStatusPresenter.ShowDowned(bleedOutSeconds);
                 break;
             case PlayerLifeState.Dead:
                 _status?.SetInjuryFromLifeState(InjuryState.InstanceDeath_Head);
-                UI.Presenters.CombatStatusPresenter.ShowDead(deadRespawnDelay);
                 break;
             default:
                 _status?.ResetStatus();

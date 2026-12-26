@@ -103,7 +103,7 @@ namespace Player
             if (!canGiveUp)
             {
                 _giveUpHold = 0f;
-                UI.CombatStatusUI.Instance?.SetGiveUpProgress(0f);
+                UI.Presenters.CombatStatusPresenter.SetGiveUpProgress(0f);
                 return;
             }
 
@@ -117,7 +117,7 @@ namespace Player
             }
 
             float duration = Mathf.Max(0.1f, giveUpHoldSeconds);
-            UI.CombatStatusUI.EnsureInstance().SetGiveUpProgress(_giveUpHold / duration);
+            UI.Presenters.CombatStatusPresenter.SetGiveUpProgress(_giveUpHold / duration);
             if (_giveUpHold < duration)
             {
                 return;
@@ -180,7 +180,7 @@ namespace Player
             _giveUpHold = 0f;
             if (IsLocallyControlled())
             {
-                UI.CombatStatusUI.Instance?.SetGiveUpProgress(0f);
+                UI.Presenters.CombatStatusPresenter.SetGiveUpProgress(0f);
             }
 
             Debug.Log($"<color=cyan>[PlayerStatus]</color> 玩家伤情状态更新为: {currentInjury}");

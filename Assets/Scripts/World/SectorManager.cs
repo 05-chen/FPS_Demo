@@ -12,7 +12,7 @@ namespace World
     /// </summary>
     public class SectorManager : NetworkBehaviour
     {
-        [Header("地图配置（可空，空则用 Resources/Configs/GameplayMap）")]
+        [Header("地图配置（可空，空则用 GameConfigCatalog）")]
         [SerializeField] MapConfig _map;
 
         [Header("战区标识")]

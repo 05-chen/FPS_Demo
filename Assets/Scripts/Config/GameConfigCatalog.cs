@@ -1,13 +1,15 @@
 using Infrastructure;
 using UnityEngine;
+using World;
 
 namespace Config
 {
     /// <summary>
-    /// 运行时配置目录。优先 Inspector 显式覆盖，其次 Resources 默认 SO，缺失时记录资源和调用方。
+    /// 运行时配置目录。优先 Inspector 显式覆盖，其次 ScriptableObjects 目录资源，再次 Resources 兼容入口。
     /// </summary>
     public static class GameConfigCatalog
     {
+        const string ConfigSetResourcePath = "Configs/GameConfigSet";
         const string MatchResourcePath = "Configs/MatchConfig";
         const string TeamSpawnResourcePath = "Configs/TeamSpawnConfig";
         const string WeaponResourcePath = "Configs/WeaponConfig";
@@ -18,6 +20,7 @@ namespace Config
         const string SpawnZoneSetResourcePath = "Configs/GameplaySpawnZones";
         const string EventsResourcePath = "Configs/GameplayEvents";
 
+        static GameConfigSet _set;
         static MatchConfig _match;
         static TeamSpawnConfig _teamSpawn;
         static WeaponConfig _weapon;
@@ -28,6 +31,15 @@ namespace Config
         static SpawnZoneRuntimeSet _spawnZones;
         static GameplayEvents _events;
         static bool _loaded;
+
+        public static GameConfigSet Set
+        {
+            get
+            {
+                EnsureLoaded();
+                return _set;
+            }
+        }
 
         public static MatchConfig Match
         {
@@ -110,6 +122,15 @@ namespace Config
             }
         }
 
+        public static string DescribeMatchSource(MatchConfig explicitOverride)
+        {
+            EnsureLoaded();
+            return ConfigSourceRules.Describe(
+                explicitOverride != null,
+                _set != null && _set.Match != null,
+                Resources.Load<MatchConfig>(MatchResourcePath) != null);
+        }
+
         /// <summary>显式覆盖优先；没有覆盖时用目录里的默认 SO。两者都空则报错并带上资源路径和调用方。</summary>
         public static T Resolve<T>(T explicitOverride, T catalogValue, string resourcePath, string caller)
             where T : class
@@ -130,6 +151,19 @@ namespace Config
             return null;
         }
 
+        /// <summary>整理后的 ScriptableObjects 目录优先，Resources 只作兼容回退。</summary>
+        public static T ResolvePreferred<T>(T configSetValue, T resourcesValue, string resourcePath, string caller)
+            where T : class
+        {
+            return Resolve(null, configSetValue != null ? configSetValue : resourcesValue, resourcePath, caller);
+        }
+
+        public static void Reload()
+        {
+            ResetStatics();
+            EnsureLoaded();
+        }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStatics()
         {
@@ -137,6 +171,7 @@ namespace Config
             _spawnZones?.Clear();
             _map?.Sectors?.Clear();
             ClearEventListeners(_events);
+            _set = null;
             _match = null;
             _teamSpawn = null;
             _weapon = null;
@@ -157,39 +192,45 @@ namespace Config
             }
 
             _loaded = true;
-            _match = LoadOrMemoryDefault<MatchConfig>(MatchResourcePath);
-            _teamSpawn = LoadOrMemoryDefault<TeamSpawnConfig>(TeamSpawnResourcePath);
-            _weapon = LoadOrMemoryDefault<WeaponConfig>(WeaponResourcePath);
-            _player = LoadOrMemoryDefault<PlayerConfig>(PlayerResourcePath);
-            _sceneFlow = LoadOrMemoryDefault<SceneFlowConfig>(SceneFlowResourcePath);
-            _map = Resources.Load<MapConfig>(MapResourcePath);
-            _players = Resources.Load<PlayerRuntimeSet>(PlayerSetResourcePath);
-            _spawnZones = Resources.Load<SpawnZoneRuntimeSet>(SpawnZoneSetResourcePath);
-            _events = Resources.Load<GameplayEvents>(EventsResourcePath);
+            _set = Resources.Load<GameConfigSet>(ConfigSetResourcePath);
+            _match = LoadPreferred(_set != null ? _set.Match : null, MatchResourcePath);
+            _teamSpawn = LoadPreferred(_set != null ? _set.TeamSpawn : null, TeamSpawnResourcePath);
+            _weapon = LoadPreferred(_set != null ? _set.Weapon : null, WeaponResourcePath);
+            _player = LoadPreferred(_set != null ? _set.Player : null, PlayerResourcePath);
+            _sceneFlow = LoadPreferred(_set != null ? _set.SceneFlow : null, SceneFlowResourcePath);
+            _map = FirstNonNull(_set != null ? _set.Map : null, Resources.Load<MapConfig>(MapResourcePath));
+            _players = FirstNonNull(_set != null ? _set.Players : null, Resources.Load<PlayerRuntimeSet>(PlayerSetResourcePath));
+            _spawnZones = FirstNonNull(_set != null ? _set.SpawnZones : null, Resources.Load<SpawnZoneRuntimeSet>(SpawnZoneSetResourcePath));
+            _events = FirstNonNull(_set != null ? _set.Events : null, Resources.Load<GameplayEvents>(EventsResourcePath));
 
             if (_map == null)
             {
-                GameLog.Error("Config", "未找到 Resources/Configs/GameplayMap，调用方=GameConfigCatalog。战区登记和胜负判定无法读取地图配置。");
+                GameLog.Error("Config", "未找到 GameplayMap，调用方=GameConfigCatalog。战区登记和胜负判定无法读取地图配置。");
             }
 
             if (_players == null)
             {
-                GameLog.Error("Config", "未找到 Resources/Configs/GameplayPlayers，调用方=GameConfigCatalog。玩家登记无法工作。");
+                GameLog.Error("Config", "未找到 GameplayPlayers，调用方=GameConfigCatalog。玩家登记无法工作。");
             }
 
             if (_spawnZones == null)
             {
-                GameLog.Error("Config", "未找到 Resources/Configs/GameplaySpawnZones，调用方=GameConfigCatalog。出生区域将回退到 SpawnManager 列表。");
+                GameLog.Error("Config", "未找到 GameplaySpawnZones，调用方=GameConfigCatalog。出生区域将回退到 SpawnManager 列表。");
             }
 
             if (_events == null)
             {
-                GameLog.Error("Config", "未找到 Resources/Configs/GameplayEvents，调用方=GameConfigCatalog。阶段、结算、生命、选阵营和断线通知无法广播。");
+                GameLog.Error("Config", "未找到 GameplayEvents，调用方=GameConfigCatalog。阶段、结算、生命、选阵营和断线通知无法广播。");
             }
         }
 
-        static T LoadOrMemoryDefault<T>(string resourcePath) where T : ScriptableObject
+        static T LoadPreferred<T>(T configSetValue, string resourcePath) where T : ScriptableObject
         {
+            if (configSetValue != null)
+            {
+                return configSetValue;
+            }
+
             T loaded = Resources.Load<T>(resourcePath);
             if (loaded != null)
             {
@@ -200,6 +241,11 @@ namespace Config
                 "Config",
                 "未找到 Resources/" + resourcePath + "，调用方=GameConfigCatalog，使用内存默认值。");
             return ScriptableObject.CreateInstance<T>();
+        }
+
+        static T FirstNonNull<T>(T preferred, T fallback) where T : class
+        {
+            return preferred != null ? preferred : fallback;
         }
 
         static void ClearEventListeners(GameplayEvents events)

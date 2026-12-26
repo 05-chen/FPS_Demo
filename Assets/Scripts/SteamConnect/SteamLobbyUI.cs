@@ -29,11 +29,9 @@ public sealed class SteamLobbyUI : MonoBehaviour
     GameObject _lobbyCanvasRoot;
     Camera _overviewCamera;
     bool _sessionBound;
-    /// <summary>本机因「对局结束后加入」而处于等待准入，禁止弹出旧局结算 UI。</summary>
-    static bool _awaitingPostMatchAdmission;
 
     /// <summary>结算后新加入客户端：只显示等待，不显示旧局结算/阵营选择。</summary>
-    public static bool IsAwaitingPostMatchAdmission => _awaitingPostMatchAdmission;
+    public static bool IsAwaitingPostMatchAdmission => UI.LocalMatchUiState.AwaitingPostMatchAdmission;
 
     static readonly Vector3 OverviewPosition = new Vector3(26f, 7f, 8f);
     static readonly Vector3 OverviewLookAt = new Vector3(26f, 3f, 15.2f);
@@ -47,7 +45,12 @@ public sealed class SteamLobbyUI : MonoBehaviour
         }
 
         Instance = this;
-        DontDestroyOnLoad(gameObject);
+        // 会话物体由 SteamLobbySession 跨场景保留。界面在换场景后重新绑定，不缓存旧场景引用。
+        if (GetComponent<UI.GameplayUiBinder>() == null)
+        {
+            gameObject.AddComponent<UI.GameplayUiBinder>();
+        }
+
         RuntimeUiFactory.EnsureEventSystem();
         _overviewCamera = RuntimeUiFactory.CreateOverviewCamera(transform, "LobbyOverviewCamera", OverviewPosition, OverviewLookAt);
         _overviewCamera.tag = "MainCamera";
@@ -62,6 +65,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
     {
         BindSession();
         MatchGameManager.RoundPhaseChanged += OnMatchRoundPhaseChanged;
+        SceneManager.sceneLoaded += OnSceneLoaded;
     }
 
     void Start()
@@ -73,6 +77,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
     {
         UnbindSession();
         MatchGameManager.RoundPhaseChanged -= OnMatchRoundPhaseChanged;
+        SceneManager.sceneLoaded -= OnSceneLoaded;
     }
 
     void OnDestroy()
@@ -110,6 +115,21 @@ public sealed class SteamLobbyUI : MonoBehaviour
         _sessionBound = false;
     }
 
+    void OnSceneLoaded(Scene scene, LoadSceneMode mode)
+    {
+        if (redPlayer != null && !redPlayer.scene.isLoaded)
+        {
+            redPlayer = null;
+        }
+
+        if (bluePlayer != null && !bluePlayer.scene.isLoaded)
+        {
+            bluePlayer = null;
+        }
+
+        DisableScenePlayers();
+    }
+
     void DisableScenePlayers()
     {
         ResolveScenePlayers();
@@ -127,44 +147,26 @@ public sealed class SteamLobbyUI : MonoBehaviour
 
     void ResolveScenePlayers()
     {
+        SceneLobbyBindings bindings = SceneLobbyBindings.Instance;
+        if (bindings == null)
+        {
+            return;
+        }
+
         if (redPlayer == null)
         {
-            redPlayer = FindSceneObjectIncludingInactive("RED");
+            redPlayer = bindings.RedOfflinePlayer;
         }
 
         if (bluePlayer == null)
         {
-            bluePlayer = FindSceneObjectIncludingInactive("BLUE");
+            bluePlayer = bindings.BlueOfflinePlayer;
         }
-    }
 
-    static GameObject FindSceneObjectIncludingInactive(string objectName)
-    {
-        GameObject active = GameObject.Find(objectName);
-        if (active != null)
+        if (offlineFactionUi == null)
         {
-            return active;
+            offlineFactionUi = bindings.OfflineFactionUi;
         }
-
-        Transform[] transforms = Resources.FindObjectsOfTypeAll<Transform>();
-        for (int i = 0; i < transforms.Length; i++)
-        {
-            Transform t = transforms[i];
-            if (t == null || t.name != objectName || t.gameObject.scene.name == null)
-            {
-                continue;
-            }
-
-            // 只要场景里的物体，不要预制体资源
-            if (!t.gameObject.scene.IsValid() || !t.gameObject.scene.isLoaded)
-            {
-                continue;
-            }
-
-            return t.gameObject;
-        }
-
-        return null;
     }
 
     void HideLobbyVisuals(bool hideOverviewCamera)
@@ -229,7 +231,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
             return;
         }
 
-        _awaitingPostMatchAdmission = false;
+        UI.LocalMatchUiState.AwaitingPostMatchAdmission = false;
         UI.Presenters.MatchEndPresenter.ForceHide();
         Instance.OnStatusChanged("下一局已准备完成，请选择阵营。");
         HideForFactionSelection();
@@ -244,7 +246,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
             return;
         }
 
-        _awaitingPostMatchAdmission = true;
+        UI.LocalMatchUiState.AwaitingPostMatchAdmission = true;
         UI.Presenters.MatchEndPresenter.ForceHide();
         UI.Presenters.FactionSelectionPresenter.Hide();
 
@@ -322,7 +324,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
     /// <summary>玩家退出房间：真正断开连接并回到开房大厅。只有这条路会断网。</summary>
     public void QuitToLobby()
     {
-        _awaitingPostMatchAdmission = false;
+        UI.LocalMatchUiState.AwaitingPostMatchAdmission = false;
         if (SteamLobbySession.Instance != null)
         {
             SteamLobbySession.Instance.LeaveSession();
@@ -338,7 +340,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
     /// </summary>
     public void EnterPostMatchWaiting()
     {
-        UI.CombatStatusUI.Instance?.Hide();
+        UI.Presenters.CombatStatusPresenter.Hide();
 
         MatchRoundPhase phase = MatchGameManager.CurrentPhase;
         if (phase == MatchRoundPhase.FactionSelection || phase == MatchRoundPhase.Playing)
@@ -353,7 +355,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
 
     void OnMatchRoundPhaseChanged(MatchRoundPhase previous, MatchRoundPhase current)
     {
-        if (!_awaitingPostMatchAdmission)
+        if (!UI.LocalMatchUiState.AwaitingPostMatchAdmission)
         {
             return;
         }
@@ -377,7 +379,7 @@ public sealed class SteamLobbyUI : MonoBehaviour
 
     void ShowLobby()
     {
-        if (UI.MatchEndUI.IsAwaitingDismiss || UI.DisconnectNoticeUI.IsAwaitingDismiss)
+        if (UI.LocalMatchUiState.MatchEndAwaitingDismiss || UI.LocalMatchUiState.DisconnectAwaitingDismiss)
         {
             return;
         }

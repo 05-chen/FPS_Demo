@@ -218,7 +218,7 @@ public sealed class SteamLobbySession : MonoBehaviour, ISessionHost
         _match.ResetMatchChoices();
         _network.ClearOfflineFlag();
 
-        UI.CombatStatusUI.Instance?.Hide();
+        UI.Presenters.CombatStatusPresenter.Hide();
 
         _network.Shutdown();
         _steam.LeaveLobby();

@@ -205,8 +205,6 @@ namespace Networking.Session
 
                 return;
             }
-
-            UI.DisconnectNoticeUI.EnsureInstance().Show(SteamNetworkTransport.ConsumeDisconnectNotice());
         }
 
         public void TryProcessPendingJoins()

@@ -20,9 +20,17 @@ namespace Config
         [Min(1f)]
         [SerializeField] float defaultCaptureDurationSeconds = 15f;
 
+        [Header("流程等待")]
+        [Min(0.1f)]
+        [SerializeField] float postMatchWaitSeconds = 5f;
+        [Min(0.1f)]
+        [SerializeField] float spawnManagerReadyWaitSeconds = 5f;
+
         public float MatchDurationSeconds => Mathf.Max(1f, matchDurationSeconds);
         public int MaxPlayers => Mathf.Max(2, maxPlayers);
         public int MaxRemoteClients => Mathf.Max(1, MaxPlayers - 1);
         public float DefaultCaptureDurationSeconds => Mathf.Max(1f, defaultCaptureDurationSeconds);
+        public float PostMatchWaitSeconds => Mathf.Max(0.1f, postMatchWaitSeconds);
+        public float SpawnManagerReadyWaitSeconds => Mathf.Max(0.1f, spawnManagerReadyWaitSeconds);
     }
 }

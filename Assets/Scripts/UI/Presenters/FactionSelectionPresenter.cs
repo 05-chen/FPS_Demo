@@ -16,9 +16,9 @@ namespace UI.Presenters
         {
             GameplayGate.Block(GameplayGate.Reason.FactionSelection);
             FactionSelectionPanel panel = FactionSelectionPanel.Instance;
-            if (panel == null)
+            if (panel == null && SceneLobbyBindings.Instance != null)
             {
-                panel = Object.FindFirstObjectByType<FactionSelectionPanel>(FindObjectsInactive.Include);
+                panel = SceneLobbyBindings.Instance.FactionPanel;
             }
 
             if (panel == null)
@@ -85,6 +85,23 @@ namespace UI.Presenters
 
             SpawnManager.Instance.SubmitFactionServerRpc((int)team);
             return true;
+        }
+
+        public static void NotifySpawnSuccess(TeamId team, Vector3 spawnPosition, Quaternion spawnRotation)
+        {
+            FactionSelectionPanel panel = FactionSelectionPanel.Instance;
+            if (panel == null && SceneLobbyBindings.Instance != null)
+            {
+                panel = SceneLobbyBindings.Instance.FactionPanel;
+            }
+
+            if (panel != null)
+            {
+                panel.OnSpawnSuccess(team, spawnPosition, spawnRotation);
+                return;
+            }
+
+            NotifyLocalSpawnPresentationReady();
         }
 
         /// <summary>本地玩家物体已同步：松开门闩并切到局内视角。</summary>

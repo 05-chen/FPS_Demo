@@ -3,7 +3,6 @@ using Config;
 using Core;
 using Infrastructure;
 using Match;
-using UI;
 using Unity.Netcode;
 using UnityEngine;
 using World;
@@ -210,21 +209,18 @@ namespace Managers
         void ShowFactionSelectClientRpc(ClientRpcParams rpcParams = default)
         {
             GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(false));
-            SteamLobbyUI.HideForFactionSelection();
-            UI.Presenters.FactionSelectionPresenter.Show();
         }
 
         [ClientRpc]
         void ShowPostMatchFactionSelectClientRpc(ClientRpcParams rpcParams = default)
         {
             GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(true));
-            SteamLobbyUI.ShowPostMatchFactionSelect();
         }
 
         [ClientRpc]
         void ShowPostMatchWaitingClientRpc(ClientRpcParams rpcParams = default)
         {
-            SteamLobbyUI.ShowPostMatchWaiting();
+            GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(true, true, true));
         }
 
         /// <summary>
@@ -262,16 +258,7 @@ namespace Managers
         private void NotifyPlayerSpawnedClientRpc(int teamValue, Vector3 pos, Quaternion rot, ClientRpcParams rpcParams = default)
         {
             TeamId team = TeamIdUtil.FromNetwork(teamValue);
-            UI.CombatStatusUI.Instance?.Hide();
-
-            if (FactionSelectionPanel.Instance != null)
-            {
-                FactionSelectionPanel.Instance.OnSpawnSuccess(team, pos, rot);
-            }
-            else
-            {
-                UI.Presenters.FactionSelectionPresenter.NotifyLocalSpawnPresentationReady();
-            }
+            UI.Presenters.FactionSelectionPresenter.NotifySpawnSuccess(team, pos, rot);
         }
     }
 }

@@ -60,6 +60,8 @@ public class PlayerHealth : NetworkBehaviour
     public PlayerLifeState LifeState => (PlayerLifeState)_lifeState.Value;
     public bool IsDead => LifeState == PlayerLifeState.Dead;
     public bool IsDowned => LifeState == PlayerLifeState.Downed;
+    public float BleedOutSeconds => ResolveBleedOutSeconds();
+    public float DeadRespawnDelay => ResolveDeadRespawnDelay();
 
     PlayerController _playerController;
     Player.PlayerStatusController _statusController;
@@ -561,7 +563,6 @@ public class PlayerHealth : NetworkBehaviour
             return;
         }
 
-        UI.Presenters.CombatStatusPresenter.Hide();
         if (_playerController == null)
         {
             return;

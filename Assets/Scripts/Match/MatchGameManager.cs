@@ -3,8 +3,6 @@ using Core;
 using Infrastructure;
 using Match;
 using System;
-using System.Collections;
-using UI;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -21,6 +19,9 @@ namespace World
 
         /// <summary>阶段变化（含主机）。UI 应订阅此事件，勿猜测当前阶段。</summary>
         public static event Action<MatchRoundPhase, MatchRoundPhase> RoundPhaseChanged;
+
+        /// <summary>本机点掉结算界面。界面层订阅后进入赛后等待，不由比赛逻辑直接打开大厅。</summary>
+        public static event Action MatchEndDismissed;
 
         public static bool IsMatchOver =>
             Instance != null && Instance.IsSpawned && Instance.MatchEnded.Value;
@@ -49,10 +50,10 @@ namespace World
             && RemainingSeconds > 0f
             && SectorManager.AnySideHoldsPoint();
 
-        [Header("配置（可空，空则用 Resources/Configs/MatchConfig）")]
+        [Header("配置（可空，空则用 GameConfigCatalog）")]
         [SerializeField] MatchConfig matchConfigOverride;
 
-        [Header("地图（可空，空则用 Resources/Configs/GameplayMap）")]
+        [Header("地图（可空，空则用 GameConfigCatalog）")]
         [SerializeField] MapConfig _map;
 
         [Header("倒计时（无配置时的 Inspector 兜底）")]
@@ -99,7 +100,7 @@ namespace World
         uint IMatchState.RoundId => RoundIdValue;
         bool IMatchState.IsMatchOver => IsSpawned && MatchEnded.Value;
         uint _dismissedRound;
-        Coroutine _matchEndBootstrap;
+        public uint DismissedRound => _dismissedRound;
         SectorRuntimeSet _boundSectors;
         readonly System.Collections.Generic.List<SectorManager> _sectorScratch =
             new System.Collections.Generic.List<SectorManager>();
@@ -138,6 +139,7 @@ namespace World
         {
             Instance = null;
             RoundPhaseChanged = null;
+            MatchEndDismissed = null;
         }
 
         public override void OnNetworkSpawn()
@@ -146,106 +148,15 @@ namespace World
             Instance = this;
             RoundPhase.OnValueChanged += OnRoundPhaseNetworkChanged;
             BindSectorOwnership();
-            if (IsClient)
-            {
-                MatchEnded.OnValueChanged += OnMatchEndedChanged;
-                _matchEndBootstrap = StartCoroutine(BootstrapMatchEnd());
-            }
 
             // 局内状态只允许由 ServerHandleMatchEntry/ServerBeginNewRound 初始化。
             // OnNetworkSpawn 可能因场景重载或网络生命周期重复执行，不能在这里清状态。
-        }
-
-        IEnumerator BootstrapMatchEnd()
-        {
-            // 等待 NetworkVariable 初始快照和玩家对象恢复完成。
-            yield return null;
-            while (IsSpawned && MatchEnded.Value && IsPostMatchWaitingPhase
-                && !MatchEndUI.IsAwaitingDismiss && !SteamLobbyUI.IsAwaitingPostMatchAdmission
-                && _dismissedRound != RoundId.Value)
-            {
-                // 玩家对象和回合快照可在不同的网络帧到达。
-                if (HasLocalPlayerObject())
-                {
-                    TryShowSynchronizedMatchEnd();
-                    break;
-                }
-                yield return null;
-            }
-            _matchEndBootstrap = null;
-        }
-
-        void OnMatchEndedChanged(bool previous, bool current)
-        {
-            if (!current)
-            {
-                return;
-            }
-
-            if (_matchEndBootstrap == null)
-            {
-                _matchEndBootstrap = StartCoroutine(BootstrapMatchEnd());
-            }
         }
 
         void OnRoundPhaseNetworkChanged(MatchRoundPhase previous, MatchRoundPhase current)
         {
             RoundPhaseChanged?.Invoke(previous, current);
             GameConfigCatalog.Events?.MatchPhase?.Raise(new MatchPhaseChange(previous, current));
-            OnRoundPhaseChanged(previous, current);
-        }
-
-        void OnRoundPhaseChanged(MatchRoundPhase previous, MatchRoundPhase current)
-        {
-            if (current == MatchRoundPhase.FactionSelection
-                || current == MatchRoundPhase.Playing
-                || current == MatchRoundPhase.PreparingNextRound)
-            {
-                UI.Presenters.MatchEndPresenter.ForceHide();
-            }
-
-            if (current == MatchRoundPhase.PostMatchWaiting
-                || current == MatchRoundPhase.PreparingNextRound)
-            {
-                if (SteamLobbyUI.IsAwaitingPostMatchAdmission)
-                {
-                    UI.Presenters.MatchEndPresenter.ForceHide();
-                }
-            }
-        }
-
-        void TryShowSynchronizedMatchEnd()
-        {
-            if (!MatchEnded.Value || MatchEndUI.IsAwaitingDismiss)
-            {
-                return;
-            }
-
-            // 结算后新加入的客户端只看等待提示，不能落入已结束对局的结算 UI。
-            if (SteamLobbyUI.IsAwaitingPostMatchAdmission || !HasLocalPlayerObject())
-            {
-                return;
-            }
-
-            if (!IsPostMatchWaitingPhase || _dismissedRound == RoundId.Value)
-            {
-                return;
-            }
-
-            UI.Presenters.MatchEndPresenter.Show(WinningTeam.Value, MatchEndedBySweep.Value);
-            GameLog.Info("Match", "根据同步状态恢复结算界面 winner=" +
-                WinningTeam.Value + " sweep=" + MatchEndedBySweep.Value);
-        }
-
-        static bool HasLocalPlayerObject()
-        {
-            NetworkManager network = NetworkManager.Singleton;
-            return network != null
-                && network.LocalClient != null
-                && network.LocalClient.PlayerObject != null
-                && network.LocalClient.PlayerObject.TryGetComponent(out PlayerHealth health)
-                && MatchRules.CanShowResult(CurrentPhase, CurrentRoundId,
-                    health.ParticipatingRound.Value, Instance._dismissedRound);
         }
 
         /// <summary>
@@ -314,8 +225,6 @@ namespace World
         [ClientRpc]
         public void NotifyMatchResetClientRpc()
         {
-            UI.SectorHUDUI.InvalidateManagerCache();
-            UI.Presenters.MatchEndPresenter.ForceHide();
             GameLog.Info("Match", "客户端已收到开局重置通知。");
         }
 
@@ -408,15 +317,8 @@ namespace World
                 Instance = null;
             }
 
-            MatchEnded.OnValueChanged -= OnMatchEndedChanged;
             RoundPhase.OnValueChanged -= OnRoundPhaseNetworkChanged;
             UnbindSectorOwnership();
-            if (_matchEndBootstrap != null)
-            {
-                StopCoroutine(_matchEndBootstrap);
-                _matchEndBootstrap = null;
-            }
-
             base.OnNetworkDespawn();
         }
 
@@ -427,15 +329,8 @@ namespace World
                 Instance = null;
             }
 
-            MatchEnded.OnValueChanged -= OnMatchEndedChanged;
             RoundPhase.OnValueChanged -= OnRoundPhaseNetworkChanged;
             UnbindSectorOwnership();
-            if (_matchEndBootstrap != null)
-            {
-                StopCoroutine(_matchEndBootstrap);
-                _matchEndBootstrap = null;
-            }
-
             base.OnDestroy();
         }
 
@@ -565,7 +460,11 @@ namespace World
         [ClientRpc]
         void AnnounceMatchEndClientRpc(uint roundId, ClientRpcParams rpcParams = default)
         {
-            if (roundId == RoundId.Value) TryShowSynchronizedMatchEnd();
+            if (roundId == RoundId.Value)
+            {
+                GameConfigCatalog.Events?.MatchEnded?.Raise(
+                    new MatchEndNotice(WinningTeam.Value, MatchEndedBySweep.Value, RoundId.Value));
+            }
         }
 
         /// <summary>
@@ -575,9 +474,9 @@ namespace World
         public static void NotifyMatchEndDismissed()
         {
             if (Instance != null) Instance._dismissedRound = CurrentRoundId;
-            if (SteamLobbyUI.Instance != null)
+            MatchEndDismissed?.Invoke();
+            if (SteamLobbySession.Instance != null)
             {
-                SteamLobbyUI.Instance.EnterPostMatchWaiting();
                 return;
             }
 

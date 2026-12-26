@@ -13,19 +13,20 @@ public static class FpsConfigValidateMenu
     public static void ValidateGameConfigs()
     {
         int issues = 0;
-        issues += ReportMissing<MatchConfig>("Assets/Resources/Configs/MatchConfig.asset");
-        issues += ReportMissing<TeamSpawnConfig>("Assets/Resources/Configs/TeamSpawnConfig.asset");
-        issues += ReportMissing<WeaponConfig>("Assets/Resources/Configs/WeaponConfig.asset");
-        issues += ReportMissing<PlayerConfig>("Assets/Resources/Configs/PlayerConfig.asset");
-        issues += ReportMissing<SceneFlowConfig>("Assets/Resources/Configs/SceneFlowConfig.asset");
-        issues += ReportMissing<MapConfig>("Assets/Resources/Configs/GameplayMap.asset");
-        issues += ReportMissing<World.SectorRuntimeSet>("Assets/Resources/Configs/GameplaySectors.asset");
-        issues += ReportMissing<Infrastructure.PlayerRuntimeSet>("Assets/Resources/Configs/GameplayPlayers.asset");
-        issues += ReportMissing<Infrastructure.SpawnZoneRuntimeSet>("Assets/Resources/Configs/GameplaySpawnZones.asset");
-        issues += ReportMissing<Infrastructure.GameplayEvents>("Assets/Resources/Configs/GameplayEvents.asset");
+        issues += ReportMissing<GameConfigSet>("Assets/Resources/Configs/GameConfigSet.asset");
+        issues += ReportMissing<MatchConfig>("Assets/ScriptableObjects/Configs/MatchConfig.asset");
+        issues += ReportMissing<TeamSpawnConfig>("Assets/ScriptableObjects/Configs/TeamSpawnConfig.asset");
+        issues += ReportMissing<WeaponConfig>("Assets/ScriptableObjects/Configs/WeaponConfig.asset");
+        issues += ReportMissing<PlayerConfig>("Assets/ScriptableObjects/Configs/PlayerConfig.asset");
+        issues += ReportMissing<SceneFlowConfig>("Assets/ScriptableObjects/Configs/SceneFlowConfig.asset");
+        issues += ReportMissing<MapConfig>("Assets/ScriptableObjects/Configs/GameplayMap.asset");
+        issues += ReportMissing<World.SectorRuntimeSet>("Assets/ScriptableObjects/RuntimeSets/GameplaySectors.asset");
+        issues += ReportMissing<Infrastructure.PlayerRuntimeSet>("Assets/ScriptableObjects/RuntimeSets/GameplayPlayers.asset");
+        issues += ReportMissing<Infrastructure.SpawnZoneRuntimeSet>("Assets/ScriptableObjects/RuntimeSets/GameplaySpawnZones.asset");
+        issues += ReportMissing<Infrastructure.GameplayEvents>("Assets/ScriptableObjects/Configs/GameplayEvents.asset");
 
         SceneFlowConfig sceneFlow = AssetDatabase.LoadAssetAtPath<SceneFlowConfig>(
-            "Assets/Resources/Configs/SceneFlowConfig.asset");
+            "Assets/ScriptableObjects/Configs/SceneFlowConfig.asset");
         if (sceneFlow != null)
         {
             if (string.IsNullOrWhiteSpace(sceneFlow.OfflinePracticeScene)
@@ -42,7 +43,7 @@ public static class FpsConfigValidateMenu
         }
 
         MatchConfig match = AssetDatabase.LoadAssetAtPath<MatchConfig>(
-            "Assets/Resources/Configs/MatchConfig.asset");
+            "Assets/ScriptableObjects/Configs/MatchConfig.asset");
         if (match != null && match.MaxPlayers < 2)
         {
             issues++;

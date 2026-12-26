@@ -11,14 +11,23 @@ public static class FpsConfigDiagnoseMenu
     [MenuItem("Tools/FPS/Diagnose/Game Configs", false, 30)]
     public static void DiagnoseGameConfigs()
     {
-        // 强制走与运行时相同的目录加载路径（Editor 下也可用 Resources.Load）。
-        MatchConfig match = Resources.Load<MatchConfig>("Configs/MatchConfig");
-        TeamSpawnConfig spawn = Resources.Load<TeamSpawnConfig>("Configs/TeamSpawnConfig");
-        WeaponConfig weapon = Resources.Load<WeaponConfig>("Configs/WeaponConfig");
-        SceneFlowConfig scenes = Resources.Load<SceneFlowConfig>("Configs/SceneFlowConfig");
+        GameConfigSet set = Resources.Load<GameConfigSet>("Configs/GameConfigSet");
+        MatchConfig match = set != null && set.Match != null
+            ? set.Match
+            : Resources.Load<MatchConfig>("Configs/MatchConfig");
+        TeamSpawnConfig spawn = set != null && set.TeamSpawn != null
+            ? set.TeamSpawn
+            : Resources.Load<TeamSpawnConfig>("Configs/TeamSpawnConfig");
+        WeaponConfig weapon = set != null && set.Weapon != null
+            ? set.Weapon
+            : Resources.Load<WeaponConfig>("Configs/WeaponConfig");
+        SceneFlowConfig scenes = set != null && set.SceneFlow != null
+            ? set.SceneFlow
+            : Resources.Load<SceneFlowConfig>("Configs/SceneFlowConfig");
 
         Debug.Log(
-            "[FPS/Diagnose] Match=" + Describe(match)
+            "[FPS/Diagnose] Source=" + ConfigSourceRules.Describe(false, set != null, match != null)
+            + " Match=" + Describe(match)
             + " duration=" + (match != null ? match.MatchDurationSeconds.ToString("F0") : "-")
             + " maxPlayers=" + (match != null ? match.MaxPlayers.ToString() : "-"));
         Debug.Log(

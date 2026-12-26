@@ -15,3 +15,5 @@ MonoBehaviour:
   matchDurationSeconds: 900
   maxPlayers: 4
   defaultCaptureDurationSeconds: 15
+  postMatchWaitSeconds: 5
+  spawnManagerReadyWaitSeconds: 5

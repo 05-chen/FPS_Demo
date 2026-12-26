@@ -1,6 +1,8 @@
 using System;
 using System.Collections;
+using Config;
 using Core;
+using Infrastructure;
 using Networking;
 using Networking.Ngo;
 using Networking.Session;
@@ -147,7 +149,7 @@ namespace Match
 
             StopMatchLoad();
             _matchLoadStarted = true;
-            UI.Presenters.FactionSelectionPresenter.Hide();
+            GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(false, false));
             _matchLoadRoutine = _runner.StartCoroutine(LoadMatchAndSpawn());
         }
 
@@ -192,7 +194,7 @@ namespace Match
             StopMatchLoad();
             _matchLoadStarted = false;
             _network.HostOpenedNewRound = false;
-            UI.Presenters.FactionSelectionPresenter.Hide();
+            GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(false, false));
 
             if (!MatchNextRoundPreparer.TryPrepare(match, out string prepareError))
             {
@@ -258,7 +260,10 @@ namespace Match
                 _host.Notify("单机练习已在对局场景，跳过二次 LoadScene。");
             }
 
-            float spawnDeadline = Time.realtimeSinceStartup + 5f;
+            float spawnWait = GameConfigCatalog.Match != null
+                ? GameConfigCatalog.Match.SpawnManagerReadyWaitSeconds
+                : 5f;
+            float spawnDeadline = Time.realtimeSinceStartup + spawnWait;
             while ((Managers.SpawnManager.Instance == null || !Managers.SpawnManager.Instance.IsSpawned)
                    && Time.realtimeSinceStartup < spawnDeadline)
             {

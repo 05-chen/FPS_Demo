@@ -48,10 +48,14 @@ namespace Infrastructure
     public readonly struct FactionSelectRequest
     {
         public readonly bool PostMatch;
+        public readonly bool Visible;
+        public readonly bool WaitingOnly;
 
-        public FactionSelectRequest(bool postMatch)
+        public FactionSelectRequest(bool postMatch, bool visible = true, bool waitingOnly = false)
         {
             PostMatch = postMatch;
+            Visible = visible;
+            WaitingOnly = waitingOnly;
         }
     }
 
