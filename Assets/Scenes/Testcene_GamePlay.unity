@@ -939,6 +939,7 @@ MonoBehaviour:
   - {fileID: 1161966939}
   blueSpawnZones:
   - {fileID: 1057968736}
+  _spawnZones: {fileID: 11400000, guid: 91b2c3d4e5f60718293a4b5c6d7e8102, type: 2}
 --- !u!114 &674845638
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -1217,6 +1218,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1057968735}
   - component: {fileID: 1057968736}
+  - component: {fileID: 1057968737}
   m_Layer: 0
   m_Name: BlueSpawnZone_A
   m_TagString: Untagged
@@ -1260,6 +1262,20 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 10, y: 0, z: 10}
   m_Center: {x: 0, y: 0, z: 0}
+--- !u!114 &1057968737
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1057968734}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8a1b2c3d4e5f60718293a4b5c6d7e807, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  _team: 2
+  _set: {fileID: 11400000, guid: 91b2c3d4e5f60718293a4b5c6d7e8102, type: 2}
 --- !u!1 &1091669328
 GameObject:
   m_ObjectHideFlags: 0
@@ -1551,6 +1567,7 @@ GameObject:
   m_Component:
   - component: {fileID: 1161966938}
   - component: {fileID: 1161966939}
+  - component: {fileID: 1161966940}
   m_Layer: 0
   m_Name: RedSpawnZone_A
   m_TagString: Untagged
@@ -1594,6 +1611,20 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 10, y: 0, z: 10}
   m_Center: {x: 0, y: 0, z: 0}
+--- !u!114 &1161966940
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1161966937}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 8a1b2c3d4e5f60718293a4b5c6d7e807, type: 3}
+  m_Name:
+  m_EditorClassIdentifier:
+  _team: 1
+  _set: {fileID: 11400000, guid: 91b2c3d4e5f60718293a4b5c6d7e8102, type: 2}
 --- !u!1 &1165111432
 GameObject:
   m_ObjectHideFlags: 0

@@ -1,23 +1,25 @@
 using System;
 using System.Collections.Generic;
+using Infrastructure;
 using UnityEngine;
 
 namespace World
 {
     /// <summary>只保存当前地图已生成的战区；实例索引不会写入资源。</summary>
     [CreateAssetMenu(menuName = "FPS/Runtime Sets/Sectors")]
-    public sealed class SectorRuntimeSet : ScriptableObject
+    public sealed class SectorRuntimeSet : RuntimeSet<SectorManager>
     {
-        [NonSerialized] readonly Dictionary<string, SectorManager> _items = new Dictionary<string, SectorManager>();
-        public event Action Changed;
+        [NonSerialized] readonly Dictionary<string, SectorManager> _byId =
+            new Dictionary<string, SectorManager>();
+
         public event Action OwnershipChanged;
-        public int Count => _items.Count;
 
         /// <summary>按 ID 读取，地图边缘的空邻区返回 null。</summary>
-        public SectorManager Find(string id) => id != null && _items.TryGetValue(id, out var item) ? item : null;
+        public SectorManager Find(string id) =>
+            id != null && _byId.TryGetValue(id, out SectorManager item) ? item : null;
 
         /// <summary>网络生成时登记。重复 ID 拒绝写入，避免后生成的实例覆盖先登记的战区。</summary>
-        public bool Register(SectorManager item)
+        public override bool Register(SectorManager item)
         {
             if (item == null || string.IsNullOrWhiteSpace(item.SectorId))
             {
@@ -25,70 +27,63 @@ namespace World
                 return false;
             }
 
-            var existing = Find(item.SectorId);
+            SectorManager existing = Find(item.SectorId);
             if (existing != null && existing != item)
             {
                 GameLog.Error("Sector", "重复的战区 ID：" + item.SectorId);
                 return false;
             }
 
-            _items[item.SectorId] = item;
+            if (existing == item)
+            {
+                return true;
+            }
+
+            _byId[item.SectorId] = item;
+            base.Register(item);
             NotifyOwnership();
             return true;
         }
 
         /// <summary>销毁或取消生成时注销，避免 HUD 继续读到旧实例。</summary>
-        public void Unregister(SectorManager item)
+        public override void Unregister(SectorManager item)
         {
             if (item == null || !ReferenceEquals(Find(item.SectorId), item))
             {
                 return;
             }
 
-            _items.Remove(item.SectorId);
+            _byId.Remove(item.SectorId);
+            base.Unregister(item);
             NotifyOwnership();
         }
 
         /// <summary>换局或场景卸载时丢掉全部运行时引用，不改资源本身。</summary>
-        public void Clear()
+        public override void Clear()
         {
-            if (_items.Count == 0)
+            if (_byId.Count == 0 && Count == 0)
             {
                 return;
             }
 
-            _items.Clear();
+            _byId.Clear();
+            base.Clear();
             NotifyOwnership();
         }
 
-        /// <summary>复制当前已登记战区，供重置和限时统计使用，避免每帧全场查找。</summary>
-        public void CopyTo(List<SectorManager> destination)
-        {
-            if (destination == null)
-            {
-                return;
-            }
-
-            destination.Clear();
-            foreach (SectorManager item in _items.Values)
-            {
-                destination.Add(item);
-            }
-        }
-
-        public void NotifyHud() => Changed?.Invoke();
+        public void NotifyHud() => RaiseChanged();
 
         public void NotifyOwnership()
         {
-            Changed?.Invoke();
+            RaiseChanged();
             OwnershipChanged?.Invoke();
         }
 
-        void OnDisable()
+        protected override void OnDisable()
         {
-            _items.Clear();
-            Changed = null;
+            _byId.Clear();
             OwnershipChanged = null;
+            base.OnDisable();
         }
     }
 }

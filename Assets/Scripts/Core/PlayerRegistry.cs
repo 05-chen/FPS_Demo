@@ -1,42 +1,55 @@
 using System.Collections.Generic;
+using Config;
 using Core;
+using Infrastructure;
 
 /// <summary>
-/// 玩家实例注册表。替代满场景 FindObjectsByType，避免每帧 / 每次选阵营扫全场景。
+/// 玩家实例登记入口。真正的名单在 <see cref="PlayerRuntimeSet"/>，这里只保留原有查询方法。
 /// </summary>
 public static class PlayerRegistry
 {
-    static readonly List<PlayerController> Players = new List<PlayerController>(4);
+    static readonly List<PlayerController> View = new List<PlayerController>(4);
 
-    public static IReadOnlyList<PlayerController> All => Players;
+    public static IReadOnlyList<PlayerController> All
+    {
+        get
+        {
+            View.Clear();
+            ResolveSet()?.CopyTo(View);
+            return View;
+        }
+    }
 
     [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
     static void ResetStatics()
     {
-        Players.Clear();
+        View.Clear();
+        ResolveSet()?.Clear();
     }
 
     public static void Register(PlayerController player)
     {
-        if (player != null && !Players.Contains(player))
+        PlayerRuntimeSet set = ResolveSet();
+        if (set == null)
         {
-            Players.Add(player);
+            GameLog.Error("Registry", "登记玩家失败：缺少 PlayerRuntimeSet。");
+            return;
         }
+
+        set.Register(player);
     }
 
     public static void Unregister(PlayerController player)
     {
-        if (player != null)
-        {
-            Players.Remove(player);
-        }
+        ResolveSet()?.Unregister(player);
     }
 
     public static PlayerController FindLocalOwned()
     {
-        for (int i = 0; i < Players.Count; i++)
+        IReadOnlyList<PlayerController> players = All;
+        for (int i = 0; i < players.Count; i++)
         {
-            PlayerController player = Players[i];
+            PlayerController player = players[i];
             if (player != null && player.IsSpawned && player.IsOwner)
             {
                 return player;
@@ -48,9 +61,10 @@ public static class PlayerRegistry
 
     public static TeamId GetPlayerTeam(ulong clientId)
     {
-        for (int i = 0; i < Players.Count; i++)
+        IReadOnlyList<PlayerController> players = All;
+        for (int i = 0; i < players.Count; i++)
         {
-            PlayerController player = Players[i];
+            PlayerController player = players[i];
             if (player == null || !player.IsSpawned)
             {
                 continue;
@@ -72,9 +86,10 @@ public static class PlayerRegistry
             return false;
         }
 
-        for (int i = 0; i < Players.Count; i++)
+        IReadOnlyList<PlayerController> players = All;
+        for (int i = 0; i < players.Count; i++)
         {
-            PlayerController player = Players[i];
+            PlayerController player = players[i];
             if (player == null || player == except || !player.IsSpawned)
             {
                 continue;
@@ -88,4 +103,6 @@ public static class PlayerRegistry
 
         return false;
     }
+
+    static PlayerRuntimeSet ResolveSet() => GameConfigCatalog.Players;
 }

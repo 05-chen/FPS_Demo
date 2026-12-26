@@ -1,5 +1,6 @@
 using Config;
 using Core;
+using Infrastructure;
 using Match;
 using System;
 using System.Collections;
@@ -14,7 +15,7 @@ namespace World
     /// 局内倒计时与胜负结算（服务端权威）。推平：占领对方总部；限时：比占领数。
     /// 回合阶段写入统一走 <see cref="ServerSetRoundPhase"/>（经 MatchStateMachine 校验）。
     /// </summary>
-    public class MatchGameManager : NetworkBehaviour
+    public class MatchGameManager : NetworkBehaviour, IMatchState
     {
         public static MatchGameManager Instance { get; private set; }
 
@@ -92,6 +93,11 @@ namespace World
             0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
         public static uint CurrentRoundId => Instance != null && Instance.IsSpawned ? Instance.RoundId.Value : 0;
+
+        public MatchRoundPhase Phase => IsSpawned ? RoundPhase.Value : MatchRoundPhase.None;
+        public uint RoundIdValue => CurrentRoundId;
+        uint IMatchState.RoundId => RoundIdValue;
+        bool IMatchState.IsMatchOver => IsSpawned && MatchEnded.Value;
         uint _dismissedRound;
         Coroutine _matchEndBootstrap;
         SectorRuntimeSet _boundSectors;
@@ -187,6 +193,7 @@ namespace World
         void OnRoundPhaseNetworkChanged(MatchRoundPhase previous, MatchRoundPhase current)
         {
             RoundPhaseChanged?.Invoke(previous, current);
+            GameConfigCatalog.Events?.MatchPhase?.Raise(new MatchPhaseChange(previous, current));
             OnRoundPhaseChanged(previous, current);
         }
 
@@ -560,6 +567,7 @@ namespace World
             WinningTeam.Value = winner;
             MatchEndedBySweep.Value = isSweep;
             MatchEnded.Value = true;
+            GameConfigCatalog.Events?.MatchEnded?.Raise(new MatchEndNotice(winner, isSweep, RoundId.Value));
 
             string reason = isSweep ? "推平" : "限时";
             string winnerName = TeamIdUtil.IsPlayable(winner) ? TeamIdUtil.DisplayName(winner) : "平局";

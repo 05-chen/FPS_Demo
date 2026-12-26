@@ -2,8 +2,10 @@ using UnityEngine;
 using Unity.Netcode;
 using System;
 using System.Collections;
+using Config;
 using Core;
 using Enemy;
+using Infrastructure;
 using World;
 
 public enum PlayerLifeState
@@ -112,6 +114,9 @@ public class PlayerHealth : NetworkBehaviour
         {
             OnDeath?.Invoke();
         }
+
+        GameConfigCatalog.Events?.PlayerLife?.Raise(
+            new PlayerLifeChange(OwnerClientId, (PlayerLifeState)previousValue, state));
 
         if (!IsOwner && IsSpawned)
         {

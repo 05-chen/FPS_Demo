@@ -19,6 +19,9 @@ public static class FpsConfigValidateMenu
         issues += ReportMissing<SceneFlowConfig>("Assets/Resources/Configs/SceneFlowConfig.asset");
         issues += ReportMissing<MapConfig>("Assets/Resources/Configs/GameplayMap.asset");
         issues += ReportMissing<World.SectorRuntimeSet>("Assets/Resources/Configs/GameplaySectors.asset");
+        issues += ReportMissing<Infrastructure.PlayerRuntimeSet>("Assets/Resources/Configs/GameplayPlayers.asset");
+        issues += ReportMissing<Infrastructure.SpawnZoneRuntimeSet>("Assets/Resources/Configs/GameplaySpawnZones.asset");
+        issues += ReportMissing<Infrastructure.GameplayEvents>("Assets/Resources/Configs/GameplayEvents.asset");
 
         SceneFlowConfig sceneFlow = AssetDatabase.LoadAssetAtPath<SceneFlowConfig>(
             "Assets/Resources/Configs/SceneFlowConfig.asset");

@@ -1,4 +1,5 @@
 using System;
+using Config;
 using Steamworks;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
@@ -292,6 +293,7 @@ namespace Networking.Ngo
 
         void OnNetClientDisconnected(ulong clientId)
         {
+            GameConfigCatalog.Events?.ClientDisconnected?.Raise(clientId);
             ClientDisconnected?.Invoke(clientId);
         }
     }

@@ -1,5 +1,7 @@
 using System.Collections.Generic;
+using Config;
 using Core;
+using Infrastructure;
 using Match;
 using UI;
 using Unity.Netcode;
@@ -13,13 +15,15 @@ namespace Managers
     /// 只检查比赛阶段与资格，不推进 RoundPhase。
     /// </summary>
     [DefaultExecutionOrder(-20)]
-    public class SpawnManager : NetworkBehaviour
+    public class SpawnManager : NetworkBehaviour, ISpawnService
     {
         public static SpawnManager Instance { get; private set; }
 
         [Header("阵营复活区域 List (挂载带 BoxCollider 的 Trigger)")]
         [SerializeField] private List<BoxCollider> redSpawnZones = new List<BoxCollider>();
         [SerializeField] private List<BoxCollider> blueSpawnZones = new List<BoxCollider>();
+        [SerializeField] SpawnZoneRuntimeSet _spawnZones;
+        readonly List<SpawnZone> _zoneScratch = new List<SpawnZone>();
 
         private void Awake()
         {
@@ -215,6 +219,7 @@ namespace Managers
         [ClientRpc]
         void ShowFactionSelectClientRpc(ClientRpcParams rpcParams = default)
         {
+            GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(false));
             SteamLobbyUI.HideForFactionSelection();
             UI.Presenters.FactionSelectionPresenter.Show();
         }
@@ -222,6 +227,7 @@ namespace Managers
         [ClientRpc]
         void ShowPostMatchFactionSelectClientRpc(ClientRpcParams rpcParams = default)
         {
+            GameConfigCatalog.Events?.FactionSelect?.Raise(new FactionSelectRequest(true));
             SteamLobbyUI.ShowPostMatchFactionSelect();
         }
 
@@ -274,8 +280,29 @@ namespace Managers
         /// <summary>
         /// 随机抽取阵营下属的一个复活区域
         /// </summary>
-        private BoxCollider GetRandomSpawnZone(TeamId team)
+        BoxCollider GetRandomSpawnZone(TeamId team)
         {
+            SpawnZoneRuntimeSet set = _spawnZones != null ? _spawnZones : GameConfigCatalog.SpawnZones;
+            if (set != null && set.Count > 0)
+            {
+                set.CopyTo(_zoneScratch);
+                int matchCount = 0;
+                for (int i = 0; i < _zoneScratch.Count; i++)
+                {
+                    SpawnZone zone = _zoneScratch[i];
+                    if (zone != null && zone.Team == team && zone.Zone != null)
+                    {
+                        _zoneScratch[matchCount] = zone;
+                        matchCount++;
+                    }
+                }
+
+                if (matchCount > 0)
+                {
+                    return _zoneScratch[Random.Range(0, matchCount)].Zone;
+                }
+            }
+
             List<BoxCollider> list = team == TeamId.Red
                 ? redSpawnZones
                 : team == TeamId.Blue

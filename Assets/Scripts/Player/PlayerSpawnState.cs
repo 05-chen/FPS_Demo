@@ -141,8 +141,8 @@ public sealed class PlayerSpawnState
             return false;
         }
 
-        if (Managers.SpawnManager.Instance != null &&
-            Managers.SpawnManager.Instance.TryGetSpawnPose(team, out position, out rotation))
+        Infrastructure.ISpawnService spawn = Managers.SpawnManager.Instance;
+        if (spawn != null && spawn.TryGetSpawnPose(team, out position, out rotation))
         {
             return true;
         }
