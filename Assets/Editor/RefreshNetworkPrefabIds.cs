@@ -48,27 +48,26 @@ public static class RefreshNetworkPrefabIds
         NetworkPrefabsList list = AssetDatabase.LoadAssetAtPath<NetworkPrefabsList>(ListPath);
         if (list != null)
         {
-            bool dirty = false;
-            dirty |= EnsurePrefabInList(list, prefab);
             GameObject bulletPrefab = AssetDatabase.LoadAssetAtPath<GameObject>(BulletPrefabPath);
-            dirty |= EnsurePrefabInList(list, bulletPrefab);
-            if (dirty)
+            bool needsPlayer = prefab != null && !list.Contains(prefab);
+            bool needsBullet = bulletPrefab != null && !list.Contains(bulletPrefab);
+            if (needsPlayer || needsBullet)
             {
+                Undo.RecordObject(list, "Refresh Network Prefab List");
+                if (needsPlayer)
+                {
+                    list.Add(new NetworkPrefab { Prefab = prefab });
+                }
+
+                if (needsBullet)
+                {
+                    list.Add(new NetworkPrefab { Prefab = bulletPrefab });
+                }
+
                 EditorUtility.SetDirty(list);
                 AssetDatabase.SaveAssets();
             }
         }
-    }
-
-    static bool EnsurePrefabInList(NetworkPrefabsList list, GameObject prefab)
-    {
-        if (prefab == null || list.Contains(prefab))
-        {
-            return false;
-        }
-
-        list.Add(new NetworkPrefab { Prefab = prefab });
-        return true;
     }
 }
 #endif

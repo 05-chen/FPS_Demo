@@ -296,11 +296,16 @@ namespace Networking.Session
                 _pendingJoinClientIds.Add(clientId);
                 return;
             }
-            if (_roster.GetStatus(clientId) == PlayerSessionStatus.None || _roster.HasChosenTeam(clientId)
-                || !_factionPromptedClientIds.Add(clientId))
+            bool alreadyPrompted = _factionPromptedClientIds.Contains(clientId);
+            if (!FactionPromptRules.ShouldPrompt(
+                    _roster.GetStatus(clientId),
+                    _roster.HasChosenTeam(clientId),
+                    alreadyPrompted))
             {
                 return;
             }
+
+            _factionPromptedClientIds.Add(clientId);
 
             if (postMatch)
             {

@@ -22,6 +22,12 @@ namespace Managers
         [SerializeField] private List<BoxCollider> redSpawnZones = new List<BoxCollider>();
         [SerializeField] private List<BoxCollider> blueSpawnZones = new List<BoxCollider>();
         [SerializeField] SpawnZoneRuntimeSet _spawnZones;
+
+        /// <summary>工程校验读取红方出生区域数量。</summary>
+        public int RedSpawnZoneCount => redSpawnZones != null ? redSpawnZones.Count : 0;
+
+        /// <summary>工程校验读取蓝方出生区域数量。</summary>
+        public int BlueSpawnZoneCount => blueSpawnZones != null ? blueSpawnZones.Count : 0;
         SpawnZonePicker _zonePicker;
 
         private void Awake()

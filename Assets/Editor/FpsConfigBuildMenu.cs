@@ -65,6 +65,8 @@ public static class FpsConfigBuildMenu
 
         T asset = ScriptableObject.CreateInstance<T>();
         AssetDatabase.CreateAsset(asset, assetPath);
+        Undo.RegisterCreatedObjectUndo(asset, "Create " + typeof(T).Name);
+        EditorUtility.SetDirty(asset);
         Debug.Log("[FPS/Build] 已创建：" + assetPath);
     }
 }
