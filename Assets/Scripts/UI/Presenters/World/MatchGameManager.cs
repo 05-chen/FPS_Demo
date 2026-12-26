@@ -115,23 +115,21 @@ namespace World
         {
             get
             {
-                if (!IsSpawned || MatchEnded.Value)
+                if (!IsSpawned)
                 {
                     return 0f;
                 }
 
-                if (RoundPhase.Value != MatchRoundPhase.Playing || MatchDeadline.Value <= 0d)
-                {
-                    return Mathf.Max(0f, MatchTimer.Value);
-                }
-
                 NetworkManager network = NetworkManager.Singleton;
-                if (network == null)
-                {
-                    return Mathf.Max(0f, MatchTimer.Value);
-                }
-
-                return Mathf.Max(0f, (float)(MatchDeadline.Value - network.ServerTime.Time));
+                double deadline = network != null ? MatchDeadline.Value : MatchClockRules.StoppedDeadline;
+                double serverTime = network != null ? network.ServerTime.Time : 0d;
+                return MatchClockRules.RemainingSeconds(
+                    true,
+                    MatchEnded.Value,
+                    RoundPhase.Value,
+                    MatchTimer.Value,
+                    deadline,
+                    serverTime);
             }
         }
 
@@ -329,7 +327,7 @@ namespace World
                 return false;
             }
 
-            if (RoundPhase.Value != MatchRoundPhase.None && RoundPhase.Value != MatchRoundPhase.PreparingNextRound)
+            if (!MatchRoundControl.CanBeginNewRound(RoundPhase.Value))
             {
                 GameLog.Warn("Match", "ServerBeginNewRound 阶段转换失败，保持当前全局状态：" + RoundPhase.Value);
                 return false;
@@ -343,7 +341,7 @@ namespace World
             RoundId.Value++;
             MatchEnded.Value = false;
             MatchTimer.Value = ResolveMatchDurationSeconds();
-            MatchDeadline.Value = 0d;
+            MatchDeadline.Value = MatchClockRules.StoppedDeadline;
             WinningTeam.Value = TeamId.None;
             MatchEndedBySweep.Value = false;
             GameLog.Info("Match", "对局计时开始 " + MatchTimer.Value.ToString("F0") + " 秒（待选阵营）");
@@ -373,8 +371,7 @@ namespace World
                 return;
             }
 
-            if (RoundPhase.Value == MatchRoundPhase.FactionSelection
-                || RoundPhase.Value == MatchRoundPhase.None)
+            if (MatchRoundControl.CanEnterPlaying(RoundPhase.Value))
             {
                 if (ServerSetRoundPhase(MatchRoundPhase.Playing))
                 {
@@ -401,7 +398,7 @@ namespace World
 
             float duration = MatchTimer.Value > 0f ? MatchTimer.Value : ResolveMatchDurationSeconds();
             MatchTimer.Value = duration;
-            MatchDeadline.Value = network.ServerTime.Time + duration;
+            MatchDeadline.Value = MatchClockRules.StartDeadline(network.ServerTime.Time, duration);
         }
 
         public override void OnNetworkDespawn()
@@ -444,18 +441,12 @@ namespace World
 
         void Update()
         {
-            if (!IsServer || !IsSpawned || MatchEnded.Value)
+            if (!IsServer || !IsSpawned || !MatchClockRules.ShouldRun(RoundPhase.Value, MatchEnded.Value))
             {
                 return;
             }
 
-            // 选阵营阶段已重置计时器，但未开打前不扣时间，避免等人时耗尽。
-            if (RoundPhase.Value != MatchRoundPhase.Playing)
-            {
-                return;
-            }
-
-            if (!MatchEnded.Value && RemainingSeconds <= 0f)
+            if (RemainingSeconds <= 0f)
             {
                 EndByTimeout();
             }
@@ -503,11 +494,7 @@ namespace World
                 return;
             }
 
-            SectorManager redHq = sectors.Find(map.RedHQ);
-            SectorManager blueHq = sectors.Find(map.BlueHQ);
-            TeamId ownerRedHq = redHq != null && redHq.IsSpawned ? redHq.OwnerTeam.Value : TeamId.None;
-            TeamId ownerBlueHq = blueHq != null && blueHq.IsSpawned ? blueHq.OwnerTeam.Value : TeamId.None;
-            TeamId winner = MatchOutcomeRules.EvaluateSweep(ownerRedHq, ownerBlueHq);
+            TeamId winner = MatchOutcomeExecution.EvaluateSweep(map, sectors);
             if (!TeamIdUtil.IsPlayable(winner))
             {
                 return;
@@ -518,40 +505,13 @@ namespace World
 
         void EndByTimeout()
         {
-            CountOwnedSectors(out int redOwned, out int blueOwned);
-            TeamId winner = MatchOutcomeRules.EvaluateTimeout(redOwned, blueOwned);
-            Conclude(winner, false);
-        }
-
-        void CountOwnedSectors(out int redOwned, out int blueOwned)
-        {
-            redOwned = 0;
-            blueOwned = 0;
-            SectorRuntimeSet sectors = Sectors;
-            if (sectors == null)
+            if (Sectors == null)
             {
                 GameLog.Warn("Match", "限时结算缺少战区登记表。");
-                return;
             }
 
-            sectors.CopyTo(_sectorScratch);
-            for (int i = 0; i < _sectorScratch.Count; i++)
-            {
-                SectorManager manager = _sectorScratch[i];
-                if (manager == null || !manager.IsSpawned)
-                {
-                    continue;
-                }
-
-                if (manager.OwnerTeam.Value == TeamId.Red)
-                {
-                    redOwned++;
-                }
-                else if (manager.OwnerTeam.Value == TeamId.Blue)
-                {
-                    blueOwned++;
-                }
-            }
+            TeamId winner = MatchOutcomeExecution.EvaluateTimeout(Sectors, _sectorScratch);
+            Conclude(winner, false);
         }
 
         void Conclude(TeamId winner, bool isSweep)
@@ -563,14 +523,15 @@ namespace World
 
             if (!ServerSetRoundPhase(MatchRoundPhase.MatchEnded)) return;
             MatchTimer.Value = 0f;
-            MatchDeadline.Value = 0d;
+            MatchDeadline.Value = MatchClockRules.StoppedDeadline;
             WinningTeam.Value = winner;
             MatchEndedBySweep.Value = isSweep;
             MatchEnded.Value = true;
-            GameConfigCatalog.Events?.MatchEnded?.Raise(new MatchEndNotice(winner, isSweep, RoundId.Value));
+            MatchResult result = new MatchResult(winner, isSweep, RoundId.Value);
+            GameConfigCatalog.Events?.MatchEnded?.Raise(new MatchEndNotice(result.Winner, result.Sweep, result.RoundId));
 
-            string reason = isSweep ? "推平" : "限时";
-            string winnerName = TeamIdUtil.IsPlayable(winner) ? TeamIdUtil.DisplayName(winner) : "平局";
+            string reason = result.Sweep ? "推平" : "限时";
+            string winnerName = result.HasPlayableWinner ? TeamIdUtil.DisplayName(result.Winner) : "平局";
             GameLog.Info("Match", "对局结束 [" + reason + "] 胜者=" + winnerName);
             AnnounceMatchEndClientRpc(RoundId.Value);
 

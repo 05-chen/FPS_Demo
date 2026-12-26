@@ -23,7 +23,7 @@ namespace Managers
         [SerializeField] private List<BoxCollider> redSpawnZones = new List<BoxCollider>();
         [SerializeField] private List<BoxCollider> blueSpawnZones = new List<BoxCollider>();
         [SerializeField] SpawnZoneRuntimeSet _spawnZones;
-        readonly List<SpawnZone> _zoneScratch = new List<SpawnZone>();
+        SpawnZonePicker _zonePicker;
 
         private void Awake()
         {
@@ -33,6 +33,7 @@ namespace Managers
                 return;
             }
             Instance = this;
+            _zonePicker = new SpawnZonePicker(_spawnZones, redSpawnZones, blueSpawnZones);
             ConfigureDelayedPlayerSpawn(NetworkManager.Singleton);
         }
 
@@ -87,42 +88,27 @@ namespace Managers
         }
 
         /// <summary>
-        /// 主机可直接调用。不必先查 ConnectedClients，避免单机点了按钮却静默失败。
+        /// 主机可直接调用。生成前检查连接、现有玩家对象和参赛资格。
         /// </summary>
         public bool SpawnForClient(TeamId team, ulong clientId)
         {
-            if (!IsServer || !IsSpawned)
+            NetworkManager network = NetworkManager.Singleton;
+            bool listening = network != null && network.IsListening;
+            bool clientConnected = listening && network.ConnectedClients.ContainsKey(clientId);
+            bool participantAllowed = SteamLobbySession.Instance == null
+                || SteamLobbySession.Instance.AllowsSpawn(clientId);
+            if (!SpawnEligibilityRules.CanSpawn(
+                    IsServer,
+                    IsSpawned,
+                    MatchGameManager.CurrentPhase,
+                    MatchGameManager.IsMatchOver,
+                    listening,
+                    clientConnected,
+                    participantAllowed,
+                    TeamIdUtil.IsPlayable(team)))
             {
-                GameLog.Warn("Spawn", "生成前置条件未满足：需要服务器权限和已生成的 SpawnManager。");
-                return false;
-            }
-
-            MatchRoundPhase phase = MatchGameManager.CurrentPhase;
-            if (!MatchRules.AllowsPlayerSpawn(phase) || MatchGameManager.IsMatchOver)
-            {
-                GameLog.Warn("Spawn", "结算/准备下一局期间拒绝为 clientId=" + clientId + " 生成玩家。phase="
-                    + MatchGameManager.CurrentPhase);
-                return false;
-            }
-
-            if (NetworkManager.Singleton == null
-                || !NetworkManager.Singleton.IsListening
-                || !NetworkManager.Singleton.ConnectedClients.ContainsKey(clientId))
-            {
-                GameLog.Warn("Spawn", "clientId=" + clientId + " 不在当前连接列表，拒绝生成玩家。");
-                return false;
-            }
-
-            if (SteamLobbySession.Instance != null
-                && !SteamLobbySession.Instance.AllowsSpawn(clientId))
-            {
-                GameLog.Warn("Spawn", "clientId=" + clientId + " 无对局生成资格，拒绝生成。");
-                return false;
-            }
-
-            if (!TeamIdUtil.IsPlayable(team))
-            {
-                GameLog.Warn("Spawn", "无法为未选择的阵营生成玩家。");
+                GameLog.Warn("Spawn", "生成前置条件未满足 clientId=" + clientId
+                    + " phase=" + MatchGameManager.CurrentPhase);
                 return false;
             }
 
@@ -133,18 +119,18 @@ namespace Managers
                 return false;
             }
 
-            Vector3 spawnPosition = GetRandomPointInZone(targetZone);
+            Vector3 spawnPosition = SpawnPoseSolver.GetRandomPointInZone(targetZone);
             Quaternion spawnRotation = targetZone.transform.rotation;
 
             NetworkObject playerNet = null;
-            if (NetworkManager.Singleton.ConnectedClients.TryGetValue(clientId, out var client))
+            if (network.ConnectedClients.TryGetValue(clientId, out var client))
             {
                 playerNet = client.PlayerObject;
             }
 
-            if (playerNet == null)
+            if (!SpawnEligibilityRules.ShouldReuseExistingPlayer(playerNet != null && playerNet.IsSpawned))
             {
-                playerNet = SpawnPlayerForClient(clientId, spawnPosition, spawnRotation);
+                playerNet = PlayerObjectFactory.Spawn(clientId, spawnPosition, spawnRotation);
                 if (playerNet == null)
                 {
                     return false;
@@ -160,14 +146,18 @@ namespace Managers
             playerNet.GetComponent<PlayerController>()?.PersistTeam(team);
             health.RememberSpawnTeam(team);
             health.ParticipatingRound.Value = MatchGameManager.CurrentRoundId;
+            PlayerObjectFactory.ApplySpawnTransform(playerNet.gameObject, spawnPosition, spawnRotation);
 
             ClientRpcParams targetClient = new ClientRpcParams
             {
                 Send = new ClientRpcSendParams { TargetClientIds = new[] { clientId } }
             };
 
-            if (health.IsDead) health.Revive();
             NotifyPlayerSpawnedClientRpc((int)team, spawnPosition, spawnRotation, targetClient);
+            if (health.IsDead)
+            {
+                health.Revive();
+            }
 
             return true;
         }
@@ -237,83 +227,17 @@ namespace Managers
             SteamLobbyUI.ShowPostMatchWaiting();
         }
 
-        static NetworkObject SpawnPlayerForClient(ulong clientId, Vector3 spawnPosition, Quaternion spawnRotation)
-        {
-            GameObject prefab = NetworkManager.Singleton.NetworkConfig.PlayerPrefab;
-            if (prefab == null)
-            {
-                Debug.LogError("[SpawnManager] NetworkManager 未指定 PlayerPrefab，无法生成玩家。");
-                return null;
-            }
-
-            GameObject instance = Instantiate(prefab, spawnPosition, spawnRotation);
-            NetworkObject networkObject = instance.GetComponent<NetworkObject>();
-            if (networkObject == null || networkObject.IsSpawned || !instance.TryGetComponent<PlayerHealth>(out _))
-            {
-                Destroy(instance);
-                GameLog.Error("Spawn", "PlayerPrefab 缺少 NetworkObject、PlayerHealth 或已生成。");
-                return null;
-            }
-
-            networkObject.SpawnAsPlayerObject(clientId, true);
-            ApplySpawnTransform(instance, spawnPosition, spawnRotation);
-            return networkObject;
-        }
-
-        static void ApplySpawnTransform(GameObject playerObj, Vector3 spawnPosition, Quaternion spawnRotation)
-        {
-            CharacterController characterController = playerObj.GetComponent<CharacterController>();
-            bool wasEnabled = characterController != null && characterController.enabled;
-            if (characterController != null)
-            {
-                characterController.enabled = false;
-            }
-
-            playerObj.transform.SetPositionAndRotation(spawnPosition, spawnRotation);
-
-            if (characterController != null)
-            {
-                characterController.enabled = wasEnabled;
-            }
-        }
-
         /// <summary>
         /// 随机抽取阵营下属的一个复活区域
         /// </summary>
         BoxCollider GetRandomSpawnZone(TeamId team)
         {
-            SpawnZoneRuntimeSet set = _spawnZones != null ? _spawnZones : GameConfigCatalog.SpawnZones;
-            if (set != null && set.Count > 0)
+            if (_zonePicker == null)
             {
-                set.CopyTo(_zoneScratch);
-                int matchCount = 0;
-                for (int i = 0; i < _zoneScratch.Count; i++)
-                {
-                    SpawnZone zone = _zoneScratch[i];
-                    if (zone != null && zone.Team == team && zone.Zone != null)
-                    {
-                        _zoneScratch[matchCount] = zone;
-                        matchCount++;
-                    }
-                }
-
-                if (matchCount > 0)
-                {
-                    return _zoneScratch[Random.Range(0, matchCount)].Zone;
-                }
+                _zonePicker = new SpawnZonePicker(_spawnZones, redSpawnZones, blueSpawnZones);
             }
 
-            List<BoxCollider> list = team == TeamId.Red
-                ? redSpawnZones
-                : team == TeamId.Blue
-                    ? blueSpawnZones
-                    : null;
-            if (list == null || list.Count == 0)
-            {
-                return null;
-            }
-
-            return list[Random.Range(0, list.Count)];
+            return _zonePicker.Pick(team);
         }
 
         /// <summary>
@@ -329,43 +253,9 @@ namespace Managers
                 return false;
             }
 
-            position = GetRandomPointInZone(zone);
+            position = SpawnPoseSolver.GetRandomPointInZone(zone);
             rotation = zone.transform.rotation;
             return true;
-        }
-
-        /// <summary>
-        /// 核心算法：在指定的 BoxCollider 区域内随机生成无碰撞卡嵌的安全坐标
-        /// </summary>
-        private Vector3 GetRandomPointInZone(BoxCollider zoneCollider)
-        {
-            Bounds bounds = zoneCollider.bounds;
-            Vector3 randomPoint = zoneCollider.transform.position;
-            bool validPointFound = false;
-            int maxAttempts = 10; // 最多尝试 10 次寻找无阻挡的安全点
-
-            for (int i = 0; i < maxAttempts; i++)
-            {
-                // 在 BoxCollider 范围内的 X 和 Z 轴随机抽点
-                float randomX = Random.Range(bounds.min.x, bounds.max.x);
-                float randomZ = Random.Range(bounds.min.z, bounds.max.z);
-                
-                // Y 轴取区域底部，并抬高 0.5 米防止与地面模型穿插
-                float pointY = bounds.min.y + 0.5f; 
-
-                Vector3 candidatePoint = new Vector3(randomX, pointY, randomZ);
-
-                // 服务端物理检测：检查半径 0.8 米球体内是否有障碍物或他人
-                if (!Physics.CheckSphere(candidatePoint, 0.8f))
-                {
-                    randomPoint = candidatePoint;
-                    validPointFound = true;
-                    break;
-                }
-            }
-
-            // 若 10 次检测均被占用，回退至区域中心点
-            return validPointFound ? randomPoint : bounds.center;
         }
 
         [ClientRpc]

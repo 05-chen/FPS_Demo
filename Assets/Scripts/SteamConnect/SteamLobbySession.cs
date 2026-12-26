@@ -64,6 +64,7 @@ public sealed class SteamLobbySession : MonoBehaviour, ISessionHost
         }
 
         Instance = this;
+        // Steam 会话跨场景保留；对局场景、回合状态和玩家对象不跟着走。
         DontDestroyOnLoad(gameObject);
         EnsureServices();
     }

@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using Core;
 using Networking;
 using Networking.Ngo;
@@ -49,7 +48,7 @@ namespace Match
 
         public void ResetMatchChoices()
         {
-            _admission.Clear();
+            MatchSessionCleanup.ResetAdmissionAndLoad(_admission, _sceneLoader);
             _matchLoadStarted = false;
             _gameplayStarted = false;
             _network.HostOpenedNewRound = false;
@@ -184,10 +183,7 @@ namespace Match
             }
 
             MatchGameManager match = MatchGameManager.Instance;
-            if (match == null || !match.IsSpawned
-                || !MatchStateMachine.CanTransition(MatchGameManager.CurrentPhase, MatchRoundPhase.PreparingNextRound)
-                || !MatchStateMachine.CanTransition(MatchRoundPhase.PreparingNextRound, MatchRoundPhase.FactionSelection)
-                || !match.ServerSetRoundPhase(MatchRoundPhase.PreparingNextRound))
+            if (!MatchNextRoundPreparer.CanStart(MatchGameManager.CurrentPhase))
             {
                 GameLog.Error(LogCategory, "准备下一局阶段转换失败，未修改会话或全局回合状态。");
                 return;
@@ -196,21 +192,15 @@ namespace Match
             StopMatchLoad();
             _matchLoadStarted = false;
             _network.HostOpenedNewRound = false;
-            _admission.ResetConnectedPlayersForNextRound();
-
-            ServerDespawnAllPlayerObjects();
-
             UI.Presenters.FactionSelectionPresenter.Hide();
 
-            if (!match.ServerBeginNewRound())
+            if (!MatchNextRoundPreparer.TryPrepare(match, out string prepareError))
             {
-                GameLog.Error(LogCategory, "准备下一局失败，未重置据点或通知客户端。");
+                GameLog.Error(LogCategory, prepareError);
                 return;
             }
 
-            SectorManager.ServerResetAllForNewMatch();
-            match.NotifyMatchResetClientRpc();
-
+            _admission.ResetConnectedPlayersForNextRound();
             _gameplayStarted = true;
             _nextRoundPrepared = true;
             _host.Notify("下一局已准备完成，开放阵营选择。");
@@ -354,14 +344,14 @@ namespace Match
             }
 
             MatchGameManager match = MatchGameManager.Instance;
-            if (match == null || !match.IsSpawned || !match.ServerSetRoundPhase(MatchRoundPhase.PostMatchWaiting))
+            if (!MatchPostMatchFlow.TryEnterWaiting(match))
             {
                 _postMatchPipelineRoutine = null;
                 yield break;
             }
 
             _host.Notify("结算等待计时开始（约 5 秒）。");
-            yield return new WaitForSecondsRealtime(5f);
+            yield return new WaitForSecondsRealtime(MatchPostMatchFlow.WaitSeconds);
 
             network = NetworkManager.Singleton;
             if (network == null || !network.IsServer)
@@ -397,54 +387,6 @@ namespace Match
                 }
 
                 _admission.NotifyFactionSelectOnce(clientId, true);
-            }
-        }
-
-        static void ServerDespawnAllPlayerObjects()
-        {
-            NetworkManager network = NetworkManager.Singleton;
-            if (network == null || !network.IsServer)
-            {
-                return;
-            }
-
-            List<NetworkObject> toDespawn = new List<NetworkObject>();
-            foreach (ulong clientId in network.ConnectedClientsIds)
-            {
-                if (!network.ConnectedClients.TryGetValue(clientId, out NetworkClient client)
-                    || client.PlayerObject == null)
-                {
-                    continue;
-                }
-
-                toDespawn.Add(client.PlayerObject);
-            }
-
-            PlayerController[] players = UnityEngine.Object.FindObjectsByType<PlayerController>(
-                FindObjectsInactive.Include,
-                FindObjectsSortMode.None);
-            for (int i = 0; i < players.Length; i++)
-            {
-                PlayerController player = players[i];
-                if (player == null)
-                {
-                    continue;
-                }
-
-                NetworkObject netObj = player.NetworkObject;
-                if (netObj != null && netObj.IsSpawned && !toDespawn.Contains(netObj))
-                {
-                    toDespawn.Add(netObj);
-                }
-            }
-
-            for (int i = 0; i < toDespawn.Count; i++)
-            {
-                NetworkObject netObj = toDespawn[i];
-                if (netObj != null && netObj.IsSpawned)
-                {
-                    netObj.Despawn(true);
-                }
             }
         }
 
