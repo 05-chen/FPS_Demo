@@ -20,6 +20,7 @@ public static class FpsConfigBuildMenu
         CreateIfMissing<MatchConfig>(ResourcesConfigsDir + "/MatchConfig.asset");
         CreateIfMissing<TeamSpawnConfig>(ResourcesConfigsDir + "/TeamSpawnConfig.asset");
         CreateIfMissing<WeaponConfig>(ResourcesConfigsDir + "/WeaponConfig.asset");
+        CreateIfMissing<PlayerConfig>(ResourcesConfigsDir + "/PlayerConfig.asset");
         CreateIfMissing<SceneFlowConfig>(ResourcesConfigsDir + "/SceneFlowConfig.asset");
 
         AssetDatabase.SaveAssets();

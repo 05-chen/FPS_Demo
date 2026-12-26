@@ -1420,8 +1420,10 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 9f3c2a1b8d4e47c6a5b0c1d2e3f45678, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
+  m_Name:
+  m_EditorClassIdentifier:
+  playerConfigOverride: {fileID: 11400000, guid: 91b2c3d4e5f60718293a4b5c6d7e9011, type: 2}
+  useLocalPlayerStats: 0
   playerCamera: {fileID: 1744748128988076762}
   audioListener: {fileID: 303674601267232759}
   walkSpeed: 4
@@ -1458,8 +1460,10 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 60e5ee95da24b68468ca1b36d553b2f8, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
+  m_Name:
+  m_EditorClassIdentifier:
+  playerConfigOverride: {fileID: 11400000, guid: 91b2c3d4e5f60718293a4b5c6d7e9011, type: 2}
+  useLocalHealthStats: 0
   maxHealth: 100
   bleedOutSeconds: 15
   deadRespawnDelay: 5
@@ -1490,9 +1494,11 @@ MonoBehaviour:
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 7b1b63150faf6794dab39f29de7e1ec8, type: 3}
-  m_Name: 
-  m_EditorClassIdentifier: 
+  m_Name:
+  m_EditorClassIdentifier:
   currentType: 0
+  weaponConfigOverride: {fileID: 11400000, guid: a4b5c6d7e8f9012a3b4c5d6e7f809183, type: 2}
+  useLocalWeaponStats: 0
   fireRate: 0.2
   playerCamera: {fileID: 1744748128988076762}
   muzzlePoint: {fileID: 5156568387211704417}

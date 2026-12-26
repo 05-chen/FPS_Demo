@@ -16,6 +16,7 @@ public static class FpsConfigValidateMenu
         issues += ReportMissing<MatchConfig>("Assets/Resources/Configs/MatchConfig.asset");
         issues += ReportMissing<TeamSpawnConfig>("Assets/Resources/Configs/TeamSpawnConfig.asset");
         issues += ReportMissing<WeaponConfig>("Assets/Resources/Configs/WeaponConfig.asset");
+        issues += ReportMissing<PlayerConfig>("Assets/Resources/Configs/PlayerConfig.asset");
         issues += ReportMissing<SceneFlowConfig>("Assets/Resources/Configs/SceneFlowConfig.asset");
         issues += ReportMissing<MapConfig>("Assets/Resources/Configs/GameplayMap.asset");
         issues += ReportMissing<World.SectorRuntimeSet>("Assets/Resources/Configs/GameplaySectors.asset");

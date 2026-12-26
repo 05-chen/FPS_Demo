@@ -15,6 +15,8 @@ public readonly struct GameplayInputState
     public readonly bool CrouchHeld;
     public readonly bool SprintPressed;
     public readonly bool HasMoveInput;
+    public readonly bool HitscanSlotPressed;
+    public readonly bool ProjectileSlotPressed;
 
     public GameplayInputState(
         Vector2 move,
@@ -25,7 +27,9 @@ public readonly struct GameplayInputState
         bool firePressed,
         bool crouchHeld,
         bool sprintPressed,
-        bool hasMoveInput)
+        bool hasMoveInput,
+        bool hitscanSlotPressed = false,
+        bool projectileSlotPressed = false)
     {
         Move = move;
         Look = look;
@@ -36,6 +40,8 @@ public readonly struct GameplayInputState
         CrouchHeld = crouchHeld;
         SprintPressed = sprintPressed;
         HasMoveInput = hasMoveInput;
+        HitscanSlotPressed = hitscanSlotPressed;
+        ProjectileSlotPressed = projectileSlotPressed;
     }
 
     public static GameplayInputState Read()
@@ -54,6 +60,8 @@ public readonly struct GameplayInputState
             fire,
             Input.GetKey(KeyCode.LeftControl),
             Input.GetKeyDown(KeyCode.LeftShift),
-            rawMove.sqrMagnitude > 0f);
+            rawMove.sqrMagnitude > 0f,
+            Input.GetKeyDown(KeyCode.Alpha1),
+            Input.GetKeyDown(KeyCode.Alpha2));
     }
 }

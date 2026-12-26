@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Weapon
@@ -21,6 +23,11 @@ namespace Weapon
         static Material _visibleDecalMaterial;
         static AudioClip _beepClip;
         static bool _loggedAudioDiag;
+
+        const int DecalPoolSize = 16;
+        const int ParticlePoolSize = 8;
+        readonly Queue<GameObject> _decalPool = new Queue<GameObject>(DecalPoolSize);
+        readonly Queue<ParticleSystem> _particlePool = new Queue<ParticleSystem>(ParticlePoolSize);
 
         private void Awake()
         {
@@ -128,7 +135,6 @@ namespace Weapon
                 normal = normal.normalized;
             }
 
-            Debug.Log($"[HitEffectSpawner] 正在生成击中特效！命中点: {point}, 爆头: {isHeadshot}");
             EnsureAudioSource();
             SpawnDecalAt(point, normal);
             SpawnParticleAt(point, normal);
@@ -153,28 +159,17 @@ namespace Weapon
                 return;
             }
 
-            GameObject decal = Instantiate(
-                defaultDecalPrefab,
-                point + normal * 0.01f,
-                Quaternion.LookRotation(-normal));
-
+            GameObject decal = RentDecal(point + normal * 0.01f, Quaternion.LookRotation(-normal));
             if (decal == null)
             {
                 return;
             }
 
             MakeDecalVisible(decal);
-
-            Collider[] colliders = decal.GetComponentsInChildren<Collider>(true);
-            for (int i = 0; i < colliders.Length; i++)
-            {
-                Destroy(colliders[i]);
-            }
-
             decal.transform.SetParent(null, true);
             // 尺寸由本脚本统一决定：预制体上的缩放会在每次生成时被这里覆盖。
             decal.transform.localScale = Vector3.one * Mathf.Max(0.001f, decalScale);
-            Destroy(decal, 8f);
+            StartCoroutine(ReturnDecalLater(decal, 8f));
         }
 
         static void MakeDecalVisible(GameObject decal)
@@ -209,7 +204,7 @@ namespace Weapon
                 return;
             }
 
-            ParticleSystem particle = Instantiate(fleshHitParticle, point, Quaternion.LookRotation(normal));
+            ParticleSystem particle = RentParticle(point, Quaternion.LookRotation(normal));
             if (particle == null)
             {
                 return;
@@ -217,7 +212,7 @@ namespace Weapon
 
             particle.Play();
             float lifetime = particle.main.duration + particle.main.startLifetime.constantMax;
-            Destroy(particle.gameObject, Mathf.Max(0.1f, lifetime));
+            StartCoroutine(ReturnParticleLater(particle, Mathf.Max(0.1f, lifetime)));
         }
 
         void PlayHitSound(bool isHeadshot)
@@ -365,6 +360,98 @@ namespace Weapon
             }
 
             return source;
+        }
+
+        GameObject RentDecal(Vector3 position, Quaternion rotation)
+        {
+            GameObject decal = null;
+            while (_decalPool.Count > 0 && decal == null)
+            {
+                decal = _decalPool.Dequeue();
+            }
+
+            if (decal == null)
+            {
+                if (defaultDecalPrefab == null)
+                {
+                    GameLog.Warn("Weapon", "弹孔 Prefab 未赋值，跳过弹孔。");
+                    return null;
+                }
+
+                decal = Instantiate(defaultDecalPrefab, position, rotation);
+                Collider[] colliders = decal.GetComponentsInChildren<Collider>(true);
+                for (int i = 0; i < colliders.Length; i++)
+                {
+                    Destroy(colliders[i]);
+                }
+            }
+            else
+            {
+                decal.transform.SetPositionAndRotation(position, rotation);
+                decal.SetActive(true);
+            }
+
+            return decal;
+        }
+
+        ParticleSystem RentParticle(Vector3 position, Quaternion rotation)
+        {
+            ParticleSystem particle = null;
+            while (_particlePool.Count > 0 && particle == null)
+            {
+                particle = _particlePool.Dequeue();
+            }
+
+            if (particle == null)
+            {
+                particle = Instantiate(fleshHitParticle, position, rotation);
+            }
+            else
+            {
+                particle.transform.SetPositionAndRotation(position, rotation);
+                particle.gameObject.SetActive(true);
+            }
+
+            return particle;
+        }
+
+        IEnumerator ReturnDecalLater(GameObject decal, float delay)
+        {
+            yield return new WaitForSeconds(delay);
+            if (decal == null)
+            {
+                yield break;
+            }
+
+            decal.SetActive(false);
+            if (_decalPool.Count < DecalPoolSize)
+            {
+                _decalPool.Enqueue(decal);
+            }
+            else
+            {
+                Destroy(decal);
+            }
+        }
+
+        IEnumerator ReturnParticleLater(ParticleSystem particle, float delay)
+        {
+            yield return new WaitForSeconds(delay);
+            if (particle == null)
+            {
+                yield break;
+            }
+
+            particle.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+            particle.gameObject.SetActive(false);
+            if (_particlePool.Count < ParticlePoolSize)
+            {
+                _particlePool.Enqueue(particle);
+            }
+            else
+            {
+                Destroy(particle.gameObject);
+            }
         }
 
         static AudioListener FindEnabledListener()

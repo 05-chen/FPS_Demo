@@ -17,6 +17,10 @@ using Weapon;
 [RequireComponent(typeof(NetworkObject))]
 public sealed class PlayerController : NetworkBehaviour
 {
+    [Header("配置")]
+    [SerializeField] PlayerConfig playerConfigOverride;
+    [SerializeField] bool useLocalPlayerStats;
+
     [Header("视角组件（拖 PlayerCamera 上的组件）")]
     [SerializeField] Camera playerCamera;
     [SerializeField] AudioListener audioListener;
@@ -56,16 +60,11 @@ public sealed class PlayerController : NetworkBehaviour
     [SerializeField] PlayerWeapon playerWeapon;
     [SerializeField] WeaponADS weaponADS;
 
-    public TeamId Team { get; private set; } = TeamId.None;
+    public TeamId Team => _teamState != null ? _teamState.Team : TeamId.None;
 
     public bool OccupiesTeam(TeamId team)
     {
-        if (team == TeamId.None)
-        {
-            return false;
-        }
-
-        return Team == team || (IsSpawned && _syncedTeam.Value == (int)team);
+        return _teamState != null && _teamState.Occupies(team, IsSpawned, _syncedTeam.Value);
     }
 
     /// <summary>
@@ -93,10 +92,10 @@ public sealed class PlayerController : NetworkBehaviour
 
     /// <summary>站姿对应的摄像机离脚底高度，供跟随脚本换算下蹲 / 趴下的高度补偿。</summary>
     public float DesiredCameraHeightFromFeet =>
-        _stance != null ? _stance.DesiredCameraHeightFromFeet(CurrentInjury) : standingCameraHeight;
+        _stance != null ? _stance.DesiredCameraHeightFromFeet(CurrentInjury) : ResolveStandingCameraHeight();
 
     /// <summary>站姿基准摄像机高度，用于计算相对站立的姿态偏移量。</summary>
-    public float StandingCameraHeight => standingCameraHeight;
+    public float StandingCameraHeight => ResolveStandingCameraHeight();
 
     public event System.Action<TeamId> TeamConfirmed;
     public event System.Action<TeamId> TeamRejected;
@@ -157,6 +156,8 @@ public sealed class PlayerController : NetworkBehaviour
     ClientNetworkTransform _clientNetworkTransform;
     PlayerStatusController _statusController;
     PlayerHealth _playerHealth;
+    PlayerViewRig _view;
+    PlayerTeamState _teamState;
     bool _deadPresentation;
     bool _waitingForTeamAck;
     Vector2 _moveInput;
@@ -203,16 +204,7 @@ public sealed class PlayerController : NetworkBehaviour
         _stance = new PlayerStanceController(
             _characterController,
             playerCamera,
-            new PlayerStanceController.Settings
-            {
-                StandingHeight = standingHeight,
-                CrouchingHeight = crouchingHeight,
-                ProneHeight = proneHeight,
-                StandingCameraHeight = standingCameraHeight,
-                CrouchingCameraHeight = crouchingCameraHeight,
-                ProneCameraHeight = proneCameraHeight,
-                StanceChangeSpeed = stanceChangeSpeed
-            });
+            BuildStanceSettings());
         _spawn = new PlayerSpawnState(
             transform,
             _characterController,
@@ -225,6 +217,7 @@ public sealed class PlayerController : NetworkBehaviour
             redSpawn,
             blueSpawn);
         _teamVisual = new PlayerTeamVisual(meshRenderer);
+        _teamState = new PlayerTeamState(_teamVisual, transform);
         _animSync = new PlayerAnimationSync(
             _syncedAnimMove,
             _syncedAnimGrounded,
@@ -233,15 +226,8 @@ public sealed class PlayerController : NetworkBehaviour
             _syncedJumpSeq,
             _syncedReloadSeq);
 
-        _stance.ApplyCapsuleHeight(standingHeight);
-
-        TeamId detected = PlayerTeamVisual.DetectTeamByName(name);
-        if (detected != TeamId.None)
-        {
-            Team = detected;
-        }
-
-        _teamVisual.ApplyTeamColor(Team);
+        _stance.ApplyCapsuleHeight(ResolveStandingHeight());
+        _teamState.DetectFromName(name);
         SetViewEnabled(false);
     }
 
@@ -363,7 +349,7 @@ public sealed class PlayerController : NetworkBehaviour
     void ApplyTeamFromNet(int teamValue)
     {
         SetTeam(TeamIdUtil.FromNetwork(teamValue));
-        gameObject.name = PlayerTeamVisual.DisplayObjectName(Team);
+        _teamState?.ApplyNetworkName();
     }
 
     void Update()
@@ -371,40 +357,31 @@ public sealed class PlayerController : NetworkBehaviour
         _moveInput = Vector2.zero;
         _jumpPressedThisFrame = false;
 
-        if (_deadPresentation || (_playerHealth != null && _playerHealth.IsDead))
+        bool dead = _deadPresentation || (_playerHealth != null && _playerHealth.IsDead);
+        if (!PlayerControlRules.CanReadLocalInput(
+                IsSpawned,
+                IsOwner,
+                IsControlled,
+                dead,
+                GameplayGate.IsBlocked,
+                PauseGate.IsPaused))
         {
             ResetWeaponAdsToHipfire();
-            return;
-        }
-
-        if (IsSpawned)
-        {
-            if (!IsOwner)
+            if (dead)
             {
-                ResetWeaponAdsToHipfire();
                 return;
             }
 
-            if (GameplayGate.IsBlocked || PauseGate.IsPaused)
+            if (IsSpawned && !IsOwner)
             {
-                ResetWeaponAdsToHipfire();
-                if (!GameplayGate.SuppressPlayerView)
-                {
-                    _stance?.TickCapsule(Time.deltaTime, CurrentInjury);
-                    TickVerticalOnly();
-                    RecoverIfInVoid();
-                }
-
                 return;
             }
-        }
-        else if (!IsControlled || PauseGate.IsPaused)
-        {
-            ResetWeaponAdsToHipfire();
-            if (PauseGate.IsPaused)
+
+            if ((GameplayGate.IsBlocked && !GameplayGate.SuppressPlayerView) || PauseGate.IsPaused)
             {
                 _stance?.TickCapsule(Time.deltaTime, CurrentInjury);
                 TickVerticalOnly();
+                RecoverIfInVoid();
             }
 
             return;
@@ -420,9 +397,9 @@ public sealed class PlayerController : NetworkBehaviour
             Vector2 cameraRecoil = playerWeapon != null ? playerWeapon.CameraRecoilOffset : Vector2.zero;
             _look.Tick(
                 input.Look,
-                mouseSensitivity,
-                minPitch,
-                maxPitch,
+                ResolveMouseSensitivity(),
+                ResolveMinPitch(),
+                ResolveMaxPitch(),
                 ResolveLookSensitivityMultiplier(),
                 cameraRecoil);
         }
@@ -433,8 +410,8 @@ public sealed class PlayerController : NetworkBehaviour
         bool jumpPressed = !lockMove && input.JumpPressed;
         _moveInput = move;
         _jumpPressedThisFrame = jumpPressed && IsGrounded;
-        _motor.Tick(move, jumpPressed, ResolveMoveSpeed(), jumpHeight, gravity, Time.deltaTime);
-        HandleCursor(input);
+        _motor.Tick(move, jumpPressed, ResolveMoveSpeed(), ResolveJumpHeight(), ResolveGravity(), Time.deltaTime);
+        PlayerViewRig.HandleCursor(input);
         if (playerWeapon != null && !lockMove)
         {
             playerWeapon.PerformShoot(input);
@@ -466,7 +443,7 @@ public sealed class PlayerController : NetworkBehaviour
     {
         if (weaponADS != null && weaponADS.IsAiming)
         {
-            return adsLookSensitivityMultiplier;
+            return ResolveAdsLookSensitivityMultiplier();
         }
 
         return 1f;
@@ -479,7 +456,7 @@ public sealed class PlayerController : NetworkBehaviour
             return;
         }
 
-        _motor.Tick(Vector2.zero, false, ResolveMoveSpeed(), jumpHeight, gravity, Time.deltaTime);
+        _motor.Tick(Vector2.zero, false, ResolveMoveSpeed(), ResolveJumpHeight(), ResolveGravity(), Time.deltaTime);
     }
 
     InjuryState CurrentInjury =>
@@ -506,19 +483,19 @@ public sealed class PlayerController : NetworkBehaviour
 
     float ResolveMoveSpeed()
     {
-        float speed = walkSpeed;
+        float speed = ResolveWalkSpeed();
         if (IsCrouching)
         {
-            speed = crouchSpeed;
+            speed = ResolveCrouchSpeed();
         }
         else if (IsSprinting)
         {
-            speed = sprintSpeed;
+            speed = ResolveSprintSpeed();
         }
 
         if (CurrentInjury == InjuryState.Light_Arms)
         {
-            speed *= lightArmsSpeedMultiplier;
+            speed *= ResolveLightArmsSpeedMultiplier();
         }
 
         return speed;
@@ -589,20 +566,18 @@ public sealed class PlayerController : NetworkBehaviour
     void RecoverIfInVoid()
     {
         bool isDead = _deadPresentation || (_playerHealth != null && _playerHealth.IsDead);
-        if (_spawn == null || !_spawn.ShouldRecoverFromVoid(isDead))
+        if (_spawn == null
+            || !_spawn.TryGetVoidRecoveryPose(isDead, Team, ResolveTeam(), out Vector3 spawn, out Quaternion rotation))
         {
             return;
         }
 
-        GameLog.Warn("Player", "检测到掉入虚空，拉回出生点。");
-        _spawn.ResolveVoidRecoveryPose(Team, ResolveTeam(), out Vector3 spawn, out Quaternion rotation);
         TeleportToSpawn(spawn, rotation);
     }
 
     public void SetTeam(TeamId team)
     {
-        Team = team;
-        _teamVisual?.ApplyTeamColor(team);
+        _teamState?.SetLocal(team);
     }
 
     /// <summary>
@@ -622,17 +597,9 @@ public sealed class PlayerController : NetworkBehaviour
     /// </summary>
     public TeamId ResolveTeam()
     {
-        if (TeamIdUtil.IsPlayable(Team))
-        {
-            return Team;
-        }
-
-        if (IsSpawned)
-        {
-            return TeamIdUtil.FromNetwork(_syncedTeam.Value);
-        }
-
-        return TeamId.None;
+        return _teamState != null
+            ? _teamState.Resolve(IsSpawned, _syncedTeam.Value)
+            : TeamId.None;
     }
 
     public bool HasChosenFaction()
@@ -673,8 +640,7 @@ public sealed class PlayerController : NetworkBehaviour
 
         if (controlled)
         {
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
+            PlayerViewRig.LockCursor();
         }
         else
         {
@@ -733,7 +699,7 @@ public sealed class PlayerController : NetworkBehaviour
 
         _characterController.radius = 0.5f;
         // 临时高度；Awake 后 _stance.ApplyCapsuleHeight 会再设一次
-        _characterController.height = standingHeight;
+        _characterController.height = ResolveStandingHeight();
         _characterController.center = Vector3.zero;
         _characterController.slopeLimit = 45f;
         _characterController.stepOffset = 0.3f;
@@ -741,96 +707,70 @@ public sealed class PlayerController : NetworkBehaviour
 
     void CacheViewComponents()
     {
-        if (playerCamera == null)
-        {
-            playerCamera = GetComponentInChildren<Camera>(true);
-        }
-
+        _view ??= new PlayerViewRig(transform, playerCamera, audioListener);
+        _view.CacheAndConfigure(
+            ResolveStandingHeight(),
+            ResolveStandingCameraHeight(),
+            ResolveCameraNearClip(),
+            ResolveCameraFieldOfView());
+        playerCamera = _view.Camera;
         if (audioListener == null && playerCamera != null)
         {
             audioListener = playerCamera.GetComponent<AudioListener>();
-        }
-
-        if (playerCamera != null)
-        {
-            playerCamera.nearClipPlane = 0.1f;
-            playerCamera.fieldOfView = 70f;
-            Vector3 localPos = playerCamera.transform.localPosition;
-            localPos.y = standingCameraHeight - standingHeight * 0.5f;
-            playerCamera.transform.localPosition = localPos;
         }
     }
 
     void SetViewEnabled(bool enabled)
     {
-        bool isLocalView = enabled && (!IsSpawned || IsOwner);
-
-        if (playerCamera != null)
-        {
-            playerCamera.enabled = isLocalView;
-            if (isLocalView)
-            {
-                AudioSource muzzleSource = playerCamera.GetComponent<AudioSource>();
-                if (muzzleSource == null)
-                {
-                    muzzleSource = playerCamera.gameObject.AddComponent<AudioSource>();
-                }
-
-                muzzleSource.playOnAwake = false;
-                muzzleSource.mute = false;
-                muzzleSource.loop = false;
-                muzzleSource.spatialBlend = 0f;
-                muzzleSource.volume = 1f;
-                muzzleSource.dopplerLevel = 0f;
-                muzzleSource.ignoreListenerPause = true;
-            }
-        }
-
-        if (audioListener == null && playerCamera != null)
-        {
-            audioListener = playerCamera.GetComponent<AudioListener>();
-        }
-
-        AudioListener[] childListeners = GetComponentsInChildren<AudioListener>(true);
-        if (!isLocalView)
-        {
-            if (audioListener != null)
-            {
-                audioListener.enabled = false;
-            }
-
-            for (int i = 0; i < childListeners.Length; i++)
-            {
-                if (childListeners[i] != null)
-                {
-                    childListeners[i].enabled = false;
-                }
-            }
-
-            return;
-        }
-
-        if (audioListener == null)
-        {
-            return;
-        }
-
-        RuntimeUiFactory.SetExclusiveAudioListener(audioListener);
+        _view?.SetViewEnabled(PlayerControlRules.CanEnableLocalView(IsSpawned, IsOwner, enabled));
     }
 
-    void HandleCursor(in GameplayInputState input)
+    PlayerConfig ResolvePlayerConfig()
     {
-        if (PauseGate.IsPaused)
+        if (useLocalPlayerStats)
         {
-            return;
+            return null;
         }
 
-        if (input.RelockCursor && Cursor.lockState != CursorLockMode.Locked)
-        {
-            Cursor.lockState = CursorLockMode.Locked;
-            Cursor.visible = false;
-        }
+        return GameConfigCatalog.Resolve(
+            playerConfigOverride,
+            GameConfigCatalog.Player,
+            "Configs/PlayerConfig",
+            nameof(PlayerController));
     }
+
+    PlayerStanceController.Settings BuildStanceSettings()
+    {
+        PlayerConfig config = ResolvePlayerConfig();
+        return new PlayerStanceController.Settings
+        {
+            StandingHeight = config != null ? config.StandingHeight : standingHeight,
+            CrouchingHeight = config != null ? config.CrouchingHeight : crouchingHeight,
+            ProneHeight = config != null ? config.ProneHeight : proneHeight,
+            StandingCameraHeight = config != null ? config.StandingCameraHeight : standingCameraHeight,
+            CrouchingCameraHeight = config != null ? config.CrouchingCameraHeight : crouchingCameraHeight,
+            ProneCameraHeight = config != null ? config.ProneCameraHeight : proneCameraHeight,
+            StanceChangeSpeed = config != null ? config.StanceChangeSpeed : stanceChangeSpeed
+        };
+    }
+
+    float ResolveWalkSpeed() => ResolvePlayerConfig()?.WalkSpeed ?? walkSpeed;
+    float ResolveSprintSpeed() => ResolvePlayerConfig()?.SprintSpeed ?? sprintSpeed;
+    float ResolveCrouchSpeed() => ResolvePlayerConfig()?.CrouchSpeed ?? crouchSpeed;
+    float ResolveLightArmsSpeedMultiplier() =>
+        ResolvePlayerConfig()?.LightArmsSpeedMultiplier ?? lightArmsSpeedMultiplier;
+    float ResolveJumpHeight() => ResolvePlayerConfig()?.JumpHeight ?? jumpHeight;
+    float ResolveGravity() => ResolvePlayerConfig()?.Gravity ?? gravity;
+    float ResolveStandingHeight() => ResolvePlayerConfig()?.StandingHeight ?? standingHeight;
+    float ResolveStandingCameraHeight() =>
+        ResolvePlayerConfig()?.StandingCameraHeight ?? standingCameraHeight;
+    float ResolveMouseSensitivity() => ResolvePlayerConfig()?.MouseSensitivity ?? mouseSensitivity;
+    float ResolveAdsLookSensitivityMultiplier() =>
+        ResolvePlayerConfig()?.AdsLookSensitivityMultiplier ?? adsLookSensitivityMultiplier;
+    float ResolveMinPitch() => ResolvePlayerConfig()?.MinPitch ?? minPitch;
+    float ResolveMaxPitch() => ResolvePlayerConfig()?.MaxPitch ?? maxPitch;
+    float ResolveCameraNearClip() => ResolvePlayerConfig()?.CameraNearClip ?? 0.1f;
+    float ResolveCameraFieldOfView() => ResolvePlayerConfig()?.CameraFieldOfView ?? 70f;
 
     ClientRpcParams TargetOwner()
     {

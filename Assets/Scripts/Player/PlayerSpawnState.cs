@@ -104,6 +104,26 @@ public sealed class PlayerSpawnState
         _networkTransform.Teleport(position, _transform.rotation, _transform.localScale);
     }
 
+    /// <summary>掉入虚空时给出回收姿态。调用方负责真正传送。</summary>
+    public bool TryGetVoidRecoveryPose(
+        bool isDead,
+        TeamId team,
+        TeamId resolvedTeam,
+        out Vector3 spawn,
+        out Quaternion rotation)
+    {
+        spawn = default;
+        rotation = Quaternion.identity;
+        if (!ShouldRecoverFromVoid(isDead))
+        {
+            return false;
+        }
+
+        GameLog.Warn("Player", "检测到掉入虚空，拉回出生点。");
+        ResolveVoidRecoveryPose(team, resolvedTeam, out spawn, out rotation);
+        return true;
+    }
+
     public bool ShouldRecoverFromVoid(bool isDead)
     {
         if (isDead)

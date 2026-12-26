@@ -11,6 +11,7 @@ namespace Config
         const string MatchResourcePath = "Configs/MatchConfig";
         const string TeamSpawnResourcePath = "Configs/TeamSpawnConfig";
         const string WeaponResourcePath = "Configs/WeaponConfig";
+        const string PlayerResourcePath = "Configs/PlayerConfig";
         const string SceneFlowResourcePath = "Configs/SceneFlowConfig";
         const string MapResourcePath = "Configs/GameplayMap";
         const string PlayerSetResourcePath = "Configs/GameplayPlayers";
@@ -20,6 +21,7 @@ namespace Config
         static MatchConfig _match;
         static TeamSpawnConfig _teamSpawn;
         static WeaponConfig _weapon;
+        static PlayerConfig _player;
         static SceneFlowConfig _sceneFlow;
         static MapConfig _map;
         static PlayerRuntimeSet _players;
@@ -51,6 +53,15 @@ namespace Config
             {
                 EnsureLoaded();
                 return _weapon;
+            }
+        }
+
+        public static PlayerConfig Player
+        {
+            get
+            {
+                EnsureLoaded();
+                return _player;
             }
         }
 
@@ -129,6 +140,7 @@ namespace Config
             _match = null;
             _teamSpawn = null;
             _weapon = null;
+            _player = null;
             _sceneFlow = null;
             _map = null;
             _players = null;
@@ -148,6 +160,7 @@ namespace Config
             _match = LoadOrMemoryDefault<MatchConfig>(MatchResourcePath);
             _teamSpawn = LoadOrMemoryDefault<TeamSpawnConfig>(TeamSpawnResourcePath);
             _weapon = LoadOrMemoryDefault<WeaponConfig>(WeaponResourcePath);
+            _player = LoadOrMemoryDefault<PlayerConfig>(PlayerResourcePath);
             _sceneFlow = LoadOrMemoryDefault<SceneFlowConfig>(SceneFlowResourcePath);
             _map = Resources.Load<MapConfig>(MapResourcePath);
             _players = Resources.Load<PlayerRuntimeSet>(PlayerSetResourcePath);

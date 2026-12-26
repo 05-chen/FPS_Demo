@@ -2,7 +2,6 @@ using System;
 using Config;
 using Unity.Netcode;
 using UnityEngine;
-using Enemy;
 using Weapon;
 
 public enum WeaponType
@@ -16,8 +15,9 @@ public class PlayerWeapon : NetworkBehaviour
     [Header("Weapon Modes")]
     [SerializeField] private WeaponType currentType = WeaponType.Hitscan;
 
-    [Header("配置（可空，空则用 Resources/Configs/WeaponConfig 覆盖默认）")]
+    [Header("配置")]
     [SerializeField] WeaponConfig weaponConfigOverride;
+    [SerializeField] bool useLocalWeaponStats;
 
     [Header("Shared Settings")]
     [SerializeField] private float fireRate = 0.2f;
@@ -39,7 +39,9 @@ public class PlayerWeapon : NetworkBehaviour
     [Header("抛壳与枪口")]
     [SerializeField] ShellEjector shellEjector;
 
-    private float _nextFireTime;
+    float _nextFireTime;
+    WeaponHitscan _hitscan;
+    WeaponFirePresentation _presentation;
 
     public Vector2 CameraRecoilOffset =>
         proceduralRecoil != null ? proceduralRecoil.CameraRecoilOffset : Vector2.zero;
@@ -52,8 +54,6 @@ public class PlayerWeapon : NetworkBehaviour
 
     void Awake()
     {
-        ApplyWeaponConfigDefaults();
-
         if (proceduralRecoil == null)
         {
             proceduralRecoil = GetComponent<ProceduralRecoil>();
@@ -71,32 +71,23 @@ public class PlayerWeapon : NetworkBehaviour
                 shellEjector = GetComponentInChildren<ShellEjector>(true);
             }
         }
+
+        _hitscan = new WeaponHitscan(transform, hitLayers);
+        _presentation = new WeaponFirePresentation(playerCamera, gunSound, proceduralRecoil, shellEjector);
+        Fired += HandleFiredPresentation;
     }
 
-    void ApplyWeaponConfigDefaults()
+    void OnDestroy()
     {
-        WeaponConfig config = weaponConfigOverride != null ? weaponConfigOverride : GameConfigCatalog.Weapon;
-        if (config == null)
-        {
-            return;
-        }
-
-        // 仅当仍是预制体默认值时覆盖，避免覆盖 Inspector 上已调过的数值。
-        if (Mathf.Approximately(fireRate, 0.2f))
-        {
-            fireRate = config.FireRate;
-        }
-
-        if (Mathf.Approximately(fireRange, 100f))
-        {
-            fireRange = config.FireRange;
-        }
-
-        if (hitscanDamage == 20)
-        {
-            hitscanDamage = config.HitscanDamage;
-        }
+        Fired -= HandleFiredPresentation;
     }
+
+    WeaponStats CurrentStats => WeaponStatResolver.Resolve(
+        weaponConfigOverride,
+        GameConfigCatalog.Weapon,
+        useLocalWeaponStats,
+        new WeaponStats(fireRate, fireRange, hitscanDamage),
+        nameof(PlayerWeapon));
 
     /// <summary>
     /// NGO 仅在 NetworkObject 已 Spawn 且网络在监听时才会真正执行 ServerRpc。
@@ -112,23 +103,23 @@ public class PlayerWeapon : NetworkBehaviour
 
     public void PerformShoot(GameplayInputState input)
     {
-        // 武器切换必须位于最顶部，不受开火输入与冷却时间影响
-        if (Input.GetKeyDown(KeyCode.Alpha1))
+        if (input.HitscanSlotPressed)
         {
             currentType = WeaponType.Hitscan;
         }
 
-        if (Input.GetKeyDown(KeyCode.Alpha2))
+        if (input.ProjectileSlotPressed)
         {
             currentType = WeaponType.Projectile;
         }
 
-        if (!input.FirePressed || Time.time < _nextFireTime) return;
-        _nextFireTime = Time.time + fireRate;
-        PlayMuzzleSound();
-        proceduralRecoil?.ApplyRecoil();
-        shellEjector?.TriggerEjectEffects();
-        // 动画与射击解耦：只通知「开了一枪」，不反向依赖 Animator。
+        WeaponStats stats = CurrentStats;
+        if (!input.FirePressed || Time.time < _nextFireTime)
+        {
+            return;
+        }
+
+        _nextFireTime = Time.time + stats.FireRate;
         Fired?.Invoke();
 
         switch (currentType)
@@ -151,41 +142,16 @@ public class PlayerWeapon : NetworkBehaviour
         Reloaded?.Invoke();
     }
 
-    void PlayMuzzleSound()
+    void HandleFiredPresentation()
     {
-        if (IsSpawned && !IsOwner)
-        {
-            return;
-        }
-
-        AudioSource muzzleSource = null;
-        if (playerCamera != null)
-        {
-            muzzleSource = playerCamera.GetComponent<AudioSource>();
-            if (muzzleSource == null)
-            {
-                muzzleSource = playerCamera.gameObject.AddComponent<AudioSource>();
-            }
-
-            muzzleSource.enabled = true;
-            muzzleSource.mute = false;
-            muzzleSource.playOnAwake = false;
-            muzzleSource.loop = false;
-            muzzleSource.spatialBlend = 0f;
-            muzzleSource.volume = 1f;
-            muzzleSource.ignoreListenerPause = true;
-        }
-
-        AudioListener.pause = false;
-        AudioListener.volume = 1f;
-        HitEffectSpawner.EnsureInstance()?.PlayFireSound(muzzleSource, gunSound);
+        _presentation?.PlayLocalFire(IsSpawned, IsOwner);
     }
 
-    private void ShootHitscan()
+    void ShootHitscan()
     {
         if (playerCamera == null)
         {
-            Debug.LogError("[PlayerWeapon] playerCamera 未赋值，无法射击！");
+            GameLog.Error("Weapon", "playerCamera 未赋值，无法射击。");
             return;
         }
 
@@ -201,57 +167,30 @@ public class PlayerWeapon : NetworkBehaviour
     }
 
     [ServerRpc]
-    private void SubmitHitscanServerRpc(Vector3 origin, Vector3 direction)
+    void SubmitHitscanServerRpc(Vector3 origin, Vector3 direction)
     {
         ExecuteHitscan(origin, direction);
     }
 
-    // 手臂分上臂/前臂/手多节后，一根射线可能沿肢体命中多次，留够槽位避免溢出丢命中。
-    static readonly RaycastHit[] HitscanHits = new RaycastHit[32];
-
     void ExecuteHitscan(Vector3 origin, Vector3 direction)
     {
-        int hitCount = Physics.RaycastNonAlloc(
-            origin,
-            direction,
-            HitscanHits,
-            fireRange,
-            hitLayers,
-            // 远端玩家关掉了 CharacterController，部位盒是 Trigger；Ignore 会导致房主打不中客户端。
-            QueryTriggerInteraction.Collide);
-
-        int valid = 0;
-        for (int i = 0; i < hitCount; i++)
+        if (_hitscan == null)
         {
-            if (IsSelfCollider(HitscanHits[i].collider) || BodyPartHitbox.IsInvisibleTrigger(HitscanHits[i].collider))
-            {
-                continue;
-            }
-
-            HitscanHits[valid] = HitscanHits[i];
-            valid++;
+            _hitscan = new WeaponHitscan(transform, hitLayers);
         }
 
-        if (valid <= 0)
+        if (!_hitscan.Execute(
+                origin,
+                direction,
+                CurrentStats,
+                out Vector3 point,
+                out Vector3 normal,
+                out bool isHeadshot))
         {
             return;
         }
 
-        BodyPartHitbox hitbox = BodyPartHitbox.PickBestAlongRay(HitscanHits, valid);
-        bool isHeadshot = hitbox != null && hitbox.bodyPart == DetailedBodyPart.Head;
-
-        // 真人身上没有 PracticeDummyHealth，只有假人才需要走 TakeHit 的伤情反馈，避免在 Player 上刷警告。
-        if (hitbox != null && hitbox.GetComponentInParent<PracticeDummyHealth>() != null)
-        {
-            hitbox.TakeHit("Hitscan");
-        }
-
-        if (TryGetHitscanEffectHit(hitbox, valid, out RaycastHit effectHit))
-        {
-            BroadcastOrSpawnHitVfx(effectHit.point, effectHit.normal, isHeadshot);
-        }
-
-        ApplyHitscanPlayerDamage(valid, hitbox);
+        BroadcastOrSpawnHitVfx(point, normal, isHeadshot);
     }
 
     void BroadcastOrSpawnHitVfx(Vector3 point, Vector3 normal, bool isHeadshot)
@@ -271,120 +210,11 @@ public class PlayerWeapon : NetworkBehaviour
         HitEffectSpawner.EnsureInstance()?.SpawnHitEffectAt(point, normal, isHeadshot);
     }
 
-    bool IsSelfCollider(Collider col)
-    {
-        if (col == null)
-        {
-            return true;
-        }
-
-        Transform hitTransform = col.transform;
-        return hitTransform == transform || hitTransform.IsChildOf(transform);
-    }
-
-    static bool TryGetHitscanEffectHit(BodyPartHitbox hitbox, int hitCount, out RaycastHit effectHit)
-    {
-        effectHit = default;
-        if (hitCount <= 0)
-        {
-            return false;
-        }
-
-        if (hitbox != null)
-        {
-            float bestDistance = float.MaxValue;
-            bool found = false;
-            for (int i = 0; i < hitCount; i++)
-            {
-                Collider col = HitscanHits[i].collider;
-                if (col == null)
-                {
-                    continue;
-                }
-
-                BodyPartHitbox box = col.GetComponentInParent<BodyPartHitbox>();
-                if (box != hitbox)
-                {
-                    continue;
-                }
-
-                if (HitscanHits[i].distance < bestDistance)
-                {
-                    bestDistance = HitscanHits[i].distance;
-                    effectHit = HitscanHits[i];
-                    found = true;
-                }
-            }
-
-            if (found)
-            {
-                return true;
-            }
-        }
-
-        int closest = 0;
-        for (int i = 1; i < hitCount; i++)
-        {
-            if (HitscanHits[i].distance < HitscanHits[closest].distance)
-            {
-                closest = i;
-            }
-        }
-
-        effectHit = HitscanHits[closest];
-        return effectHit.collider != null;
-    }
-
-    void ApplyHitscanPlayerDamage(int hitCount, BodyPartHitbox bestHitbox)
-    {
-        float closest = float.MaxValue;
-        PlayerHealth closestHealth = null;
-        for (int i = 0; i < hitCount; i++)
-        {
-            RaycastHit hit = HitscanHits[i];
-            if (hit.collider == null)
-            {
-                continue;
-            }
-
-            PlayerHealth targetHealth = hit.collider.GetComponentInParent<PlayerHealth>();
-            if (targetHealth == null || targetHealth.gameObject == gameObject)
-            {
-                continue;
-            }
-
-            if (hit.distance < closest)
-            {
-                closest = hit.distance;
-                closestHealth = targetHealth;
-            }
-        }
-
-        if (closestHealth == null)
-        {
-            return;
-        }
-
-        // 复用 PickBestAlongRay 选出的最佳部位结论，不再用「最近命中」重算爆头；
-        // 同时确认该 Hitbox 属于同一个受击者，避免射线穿透多人时把他人的头算到当前目标身上。
-        bool instantKill = bestHitbox != null
-            && bestHitbox.bodyPart == DetailedBodyPart.Head
-            && bestHitbox.GetComponentInParent<PlayerHealth>() == closestHealth;
-
-        if (bestHitbox != null && bestHitbox.GetComponentInParent<PlayerHealth>() == closestHealth)
-        {
-            closestHealth.TakeDamage(hitscanDamage, bestHitbox.bodyPart);
-            return;
-        }
-
-        closestHealth.TakeDamage(hitscanDamage, instantKill);
-    }
-
-    private void ShootProjectile()
+    void ShootProjectile()
     {
         if (playerCamera == null)
         {
-            Debug.LogError("[PlayerWeapon] playerCamera 未赋值，无法射击！");
+            GameLog.Error("Weapon", "playerCamera 未赋值，无法射击。");
             return;
         }
 
@@ -404,41 +234,19 @@ public class PlayerWeapon : NetworkBehaviour
     }
 
     [ServerRpc]
-    private void SpawnProjectileServerRpc(Vector3 position, Quaternion rotation)
+    void SpawnProjectileServerRpc(Vector3 position, Quaternion rotation)
     {
         SpawnProjectileAuthoritative(position, rotation);
     }
 
     void SpawnProjectileAuthoritative(Vector3 position, Quaternion rotation)
     {
-        if (bulletPrefab == null)
-        {
-            Debug.LogError("[PlayerWeapon] bulletPrefab 未赋值，无法生成子弹！");
-            return;
-        }
-
-        GameObject bulletInstance = Instantiate(bulletPrefab, position, rotation);
-        if (bulletInstance == null)
-        {
-            Debug.LogError("[PlayerWeapon] Instantiate bulletPrefab 失败！");
-            return;
-        }
-
-        if (!bulletInstance.TryGetComponent<NetworkObject>(out NetworkObject netObj))
-        {
-            Debug.LogError("[PlayerWeapon] bulletInstance 缺少 NetworkObject 组件！");
-            Destroy(bulletInstance);
-            return;
-        }
-
-        if (CanSendWeaponRpc)
-        {
-            netObj.Spawn();
-        }
-
-        if (bulletInstance.TryGetComponent<Projectile>(out var projectile))
-        {
-            projectile.Initialize(ShooterClientId, Vector3.zero, gameObject);
-        }
+        WeaponProjectileLauncher.Spawn(
+            bulletPrefab,
+            position,
+            rotation,
+            ShooterClientId,
+            gameObject,
+            CanSendWeaponRpc);
     }
 }

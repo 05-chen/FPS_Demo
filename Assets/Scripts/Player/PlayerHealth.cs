@@ -17,6 +17,10 @@ public enum PlayerLifeState
 
 public class PlayerHealth : NetworkBehaviour
 {
+    [Header("配置")]
+    [SerializeField] PlayerConfig playerConfigOverride;
+    [SerializeField] bool useLocalHealthStats;
+
     [Header("Health Settings")]
     [SerializeField] private int maxHealth = 100;
 
@@ -52,13 +56,14 @@ public class PlayerHealth : NetworkBehaviour
     public event Action<int, int> OnHealthChanged;
     public event Action OnDeath;
 
-    public int MaxHealth => maxHealth;
+    public int MaxHealth => ResolveMaxHealth();
     public PlayerLifeState LifeState => (PlayerLifeState)_lifeState.Value;
     public bool IsDead => LifeState == PlayerLifeState.Dead;
     public bool IsDowned => LifeState == PlayerLifeState.Downed;
 
     PlayerController _playerController;
     Player.PlayerStatusController _statusController;
+    PlayerLifePresentation _presentation;
     Coroutine _bleedRoutine;
     public readonly NetworkVariable<uint> ParticipatingRound = new NetworkVariable<uint>(
         0, NetworkVariableReadPermission.Owner, NetworkVariableWritePermission.Server);
@@ -68,6 +73,7 @@ public class PlayerHealth : NetworkBehaviour
     {
         _playerController = GetComponent<PlayerController>();
         _statusController = GetComponent<Player.PlayerStatusController>();
+        _presentation = new PlayerLifePresentation(_playerController, _statusController);
     }
 
     public override void OnNetworkSpawn()
@@ -81,7 +87,7 @@ public class PlayerHealth : NetworkBehaviour
         {
             if (_lifeState.Value == (int)PlayerLifeState.Alive)
             {
-                currentHealth.Value = maxHealth;
+                currentHealth.Value = ResolveMaxHealth();
             }
         }
 
@@ -102,7 +108,7 @@ public class PlayerHealth : NetworkBehaviour
 
     void HandleHealthChanged(int previousValue, int newValue)
     {
-        OnHealthChanged?.Invoke(newValue, maxHealth);
+        OnHealthChanged?.Invoke(newValue, ResolveMaxHealth());
     }
 
     void HandleLifeStateChanged(int previousValue, int newValue)
@@ -118,56 +124,14 @@ public class PlayerHealth : NetworkBehaviour
         GameConfigCatalog.Events?.PlayerLife?.Raise(
             new PlayerLifeChange(OwnerClientId, (PlayerLifeState)previousValue, state));
 
-        if (!IsOwner && IsSpawned)
-        {
-            _statusController?.SetInjuryFromLifeState(ToInjury(state));
-            return;
-        }
-
-        ApplyOwnerLifeUi(state);
+        EnsurePresentation();
+        _presentation.Apply(state, IsOwner, IsSpawned, ResolveBleedOutSeconds(), ResolveDeadRespawnDelay());
     }
 
     void HandleNetworkInjuryChanged(int previousValue, int newValue)
     {
-        InjuryState injury = (InjuryState)newValue;
-        if (injury == InjuryState.None || LifeState != PlayerLifeState.Alive)
-        {
-            return;
-        }
-
-        _statusController?.SetInjuryFromLifeState(injury);
-    }
-
-    static InjuryState ToInjury(PlayerLifeState state)
-    {
-        switch (state)
-        {
-            case PlayerLifeState.Downed:
-                return InjuryState.DBNO_Torso;
-            case PlayerLifeState.Dead:
-                return InjuryState.InstanceDeath_Head;
-            default:
-                return InjuryState.None;
-        }
-    }
-
-    void ApplyOwnerLifeUi(PlayerLifeState state)
-    {
-        switch (state)
-        {
-            case PlayerLifeState.Downed:
-                _statusController?.SetInjuryFromLifeState(InjuryState.DBNO_Torso);
-                UI.Presenters.CombatStatusPresenter.ShowDowned(bleedOutSeconds);
-                break;
-            case PlayerLifeState.Dead:
-                _statusController?.SetInjuryFromLifeState(InjuryState.InstanceDeath_Head);
-                UI.Presenters.CombatStatusPresenter.ShowDead(deadRespawnDelay);
-                break;
-            default:
-                // 复活黑屏必须等 SpawnManager.NotifyPlayerSpawnedClientRpc，避免延迟下提前关闭。
-                _statusController?.ResetStatus();
-                break;
-        }
+        EnsurePresentation();
+        _presentation.ApplyNetworkInjury((InjuryState)newValue, LifeState);
     }
 
     bool HasDamageAuthority =>
@@ -203,25 +167,11 @@ public class PlayerHealth : NetworkBehaviour
 
         // 爆头：无视剩余 HP，立即进入 Dead（黑屏读秒）。
         // 旧逻辑先扣 hitscanDamage(20)，HP>0 就 return，导致「打中头却不秒杀」。
-        if (instantKill)
-        {
-            currentHealth.Value = 0;
-            EnterDeadState();
-            return;
-        }
-
-        if (IsDowned)
-        {
-            return;
-        }
-
-        currentHealth.Value = Mathf.Max(0, currentHealth.Value - damageAmount);
-        if (currentHealth.Value > 0)
-        {
-            return;
-        }
-
-        EnterDownedState();
+        ApplyDamageOutcome(PlayerDamageRules.ResolveGeneric(
+            LifeState,
+            currentHealth.Value,
+            damageAmount,
+            instantKill));
     }
 
     /// <summary>
@@ -231,36 +181,44 @@ public class PlayerHealth : NetworkBehaviour
     public void TakeDamage(int damageAmount, DetailedBodyPart hitPart)
     {
         if (!HasDamageAuthority) return;
-        if (IsDead) return;
 
-        if (hitPart == DetailedBodyPart.Head)
+        PlayerDamageOutcome outcome = PlayerDamageRules.Resolve(
+            LifeState,
+            currentHealth.Value,
+            damageAmount,
+            hitPart);
+        if (!outcome.Applied)
         {
-            TakeDamage(damageAmount, true);
             return;
         }
 
-        if (hitPart == DetailedBodyPart.Torso)
+        if (outcome.Injury != InjuryState.None && outcome.NextLifeState == PlayerLifeState.Alive)
         {
-            if (!IsDowned)
-            {
-                EnterDownedState();
-            }
+            _networkInjury.Value = (int)outcome.Injury;
+            _statusController?.SetInjuryFromLifeState(outcome.Injury);
+        }
 
+        ApplyDamageOutcome(outcome);
+    }
+
+    void ApplyDamageOutcome(PlayerDamageOutcome outcome)
+    {
+        if (!outcome.Applied)
+        {
             return;
         }
 
-        InjuryState injury = hitPart == DetailedBodyPart.Legs
-            ? InjuryState.Crippled_Legs
-            : hitPart == DetailedBodyPart.Arms
-                ? InjuryState.Light_Arms
-                : InjuryState.None;
-        if (injury != InjuryState.None)
+        currentHealth.Value = outcome.NextHealth;
+        if (outcome.NextLifeState == PlayerLifeState.Dead)
         {
-            _networkInjury.Value = (int)injury;
-            _statusController?.SetInjuryFromLifeState(injury);
+            EnterDeadState();
+            return;
         }
 
-        TakeDamage(damageAmount);
+        if (outcome.NextLifeState == PlayerLifeState.Downed)
+        {
+            EnterDownedState();
+        }
     }
 
     public void KillFromBleedOut()
@@ -381,7 +339,7 @@ public class PlayerHealth : NetworkBehaviour
 
         StopBleedOut();
         StopRespawn();
-        currentHealth.Value = maxHealth;
+        currentHealth.Value = ResolveMaxHealth();
         _lifeState.Value = (int)PlayerLifeState.Alive;
         _networkInjury.Value = (int)InjuryState.None;
         ApplyPresentation(false);
@@ -493,7 +451,7 @@ public class PlayerHealth : NetworkBehaviour
 
     IEnumerator ServerBleedOut()
     {
-        yield return new WaitForSecondsRealtime(bleedOutSeconds);
+        yield return new WaitForSecondsRealtime(ResolveBleedOutSeconds());
         _bleedRoutine = null;
         if (LifeState == PlayerLifeState.Downed)
         {
@@ -530,7 +488,7 @@ public class PlayerHealth : NetworkBehaviour
 
     IEnumerator WaitThenAutoRespawn(uint deathRound, bool networked)
     {
-        yield return new WaitForSecondsRealtime(deadRespawnDelay);
+        yield return new WaitForSecondsRealtime(ResolveDeadRespawnDelay());
         _respawnRoutine = null;
         if (LifeState != PlayerLifeState.Dead)
         {
@@ -643,5 +601,57 @@ public class PlayerHealth : NetworkBehaviour
         }
 
         _playerController?.SetDeadPresentation(dead);
+    }
+
+    void EnsurePresentation()
+    {
+        if (_presentation != null)
+        {
+            return;
+        }
+
+        if (_playerController == null)
+        {
+            _playerController = GetComponent<PlayerController>();
+        }
+
+        if (_statusController == null)
+        {
+            _statusController = GetComponent<Player.PlayerStatusController>();
+        }
+
+        _presentation = new PlayerLifePresentation(_playerController, _statusController);
+    }
+
+    PlayerConfig ResolvePlayerConfig()
+    {
+        if (useLocalHealthStats)
+        {
+            return null;
+        }
+
+        return GameConfigCatalog.Resolve(
+            playerConfigOverride,
+            GameConfigCatalog.Player,
+            "Configs/PlayerConfig",
+            nameof(PlayerHealth));
+    }
+
+    int ResolveMaxHealth()
+    {
+        PlayerConfig config = ResolvePlayerConfig();
+        return config != null ? config.MaxHealth : Mathf.Max(1, maxHealth);
+    }
+
+    float ResolveBleedOutSeconds()
+    {
+        PlayerConfig config = ResolvePlayerConfig();
+        return config != null ? config.BleedOutSeconds : Mathf.Max(0.1f, bleedOutSeconds);
+    }
+
+    float ResolveDeadRespawnDelay()
+    {
+        PlayerConfig config = ResolvePlayerConfig();
+        return config != null ? config.DeadRespawnDelay : Mathf.Max(0.1f, deadRespawnDelay);
     }
 }
