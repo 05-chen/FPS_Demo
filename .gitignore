@@ -82,6 +82,24 @@ InitTestScene*.unity*
 .cursor/
 *.csproj.user
 
+# 本地预览图和资源包原档，不纳入版本库
+/[Aa]ssets/Screenshots/
+/[Aa]ssets/Screenshots.meta
+*.zip
+*.zip.meta
+
+# 可单独下载的地图资源，不纳入版本库。保留 Source/Audio。
+/[Aa]ssets/Terrain/
+/[Aa]ssets/Terrain.meta
+/[Aa]ssets/Source/Licenses/
+/[Aa]ssets/Source/Licenses.meta
+/[Aa]ssets/Source/Materials/
+/[Aa]ssets/Source/Materials.meta
+/[Aa]ssets/Source/Models/
+/[Aa]ssets/Source/Models.meta
+/[Aa]ssets/Source/Textures/
+/[Aa]ssets/Source/Textures.meta
+
 Thumbs.db
 Desktop.ini
 .DS_Store
